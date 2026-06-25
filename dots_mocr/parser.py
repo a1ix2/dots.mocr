@@ -1,3 +1,5 @@
+#!/usr/bin/env python
+
 import os
 import json
 from tqdm import tqdm
@@ -34,6 +36,8 @@ class DotsMOCRParser:
             min_pixels=None,
             max_pixels=None,
             use_hf=False,
+            describe_images=False,
+            aggregate=False,
         ):
         self.dpi = dpi
 
@@ -50,13 +54,15 @@ class DotsMOCRParser:
         self.output_dir = output_dir
         self.min_pixels = min_pixels
         self.max_pixels = max_pixels
+        self.describe_images = describe_images
+        self.aggregate = aggregate
 
         self.use_hf = use_hf
         if self.use_hf:
             self._load_hf_model()
             print(f"use hf model, num_thread will be set to 1")
         else:
-            print(f"use vllm model, num_thread will be set to {self.num_thread}")
+            print(f"use vllm model, num_thread will be set to {self.num_thread}")        
         assert self.min_pixels is None or self.min_pixels >= MIN_PIXELS
         assert self.max_pixels is None or self.max_pixels <= MAX_PIXELS
 
@@ -121,6 +127,7 @@ class DotsMOCRParser:
         system_prompt = "You are a helpful assistant."
         if prompt_mode != "prompt_general":
             system_prompt = None
+
         response = inference_with_vllm(
             image,
             prompt, 
@@ -152,6 +159,66 @@ class DotsMOCRParser:
             else:
                 prompt = "Please describe the content of this image."
         return prompt
+
+    def _describe_image_crops(self, origin_image: Image.Image, picture_cells: list) -> None:
+        """Concurrently describe picture crops and inject text into cells."""        
+        def _describe_one(cell):
+            x1, y1, x2, y2 = [int(c) for c in cell['bbox']]
+            crop = origin_image.crop((x1, y1, x2, y2))
+            
+            # Resize crop to safe model input dimensions
+            crop = fetch_image(crop, min_pixels=self.min_pixels, max_pixels=self.max_pixels)
+            
+            prompt = self.get_prompt("prompt_image_description")
+            try:
+                desc = self._inference_with_vllm(crop, prompt, prompt_mode="prompt_image_description")
+                cell['text'] = desc.strip() if desc else "[Image]"
+            except Exception as e:
+                print(f"Failed to describe image crop: {e}")
+                cell['text'] = "[Image]"
+            return cell
+
+        # Process concurrently (max 8 threads to avoid overwhelming vLLM)
+        with ThreadPool(min(8, len(picture_cells))) as pool:
+            pool.map(_describe_one, picture_cells)
+
+    def aggregate_results(self, results, save_dir, filename):
+        """
+        Combines per-page JSON and Markdown outputs into single consolidated files.
+        Designed for LLM consumption: clean structure, page separators, consistent formatting.
+        """
+
+        sorted_results = sorted(results, key=lambda x: x.get("page_no", 0))
+
+        # 1. Aggregate JSON: [{"page_no": 0, "cells": [...]}, {"page_no": 1, "cells": [...]}, ...]
+        combined_json = []
+        for res in sorted_results:
+            json_path = res.get("layout_info_path")
+            if json_path and os.path.exists(json_path):
+                with open(json_path, 'r', encoding='utf-8') as f:
+                    cells = json.load(f)
+                combined_json.append({
+                    "page_no": res.get("page_no", 0),
+                    "cells": cells
+                })
+
+        combined_json_path = os.path.join(save_dir, f"{filename}_combined.json")
+        with open(combined_json_path, 'w', encoding='utf-8') as f:
+            json.dump(combined_json, f, ensure_ascii=False, indent=2)
+        print(f"Saved combined JSON to: {combined_json_path}")
+
+        # 2. Aggregate Markdown: Concatenates _nohf.md files with clear page separators
+        combined_md_path = os.path.join(save_dir, f"{filename}_combined.md")
+        with open(combined_md_path, 'w', encoding='utf-8') as out_f:
+            for i, res in enumerate(sorted_results):
+                # Prefer nohf version, fallback to standard md if layout-only mode was used
+                md_path = res.get("md_content_nohf_path") or res.get("md_content_path")
+                if md_path and os.path.exists(md_path):
+                    with open(md_path, 'r', encoding='utf-8') as in_f:
+                        content = in_f.read().strip()
+                        if content:
+                            out_f.write(f"{content}\n\n---\n\n")
+        print(f"Saved combined Markdown to: {combined_md_path}")
 
     # def post_process_results(self, response, prompt_mode, save_dir, save_name, origin_image, image, min_pixels, max_pixels)
     def _parse_single_image(
@@ -203,6 +270,13 @@ class DotsMOCRParser:
                 min_pixels=min_pixels, 
                 max_pixels=max_pixels,
                 )
+
+            # Inject descriptions for pictures if layout parsing succeeded
+            if self.describe_images and not filtered and isinstance(cells, list):
+                picture_cells = [c for c in cells if c.get('category') == 'Picture']
+                if picture_cells:
+                    self._describe_image_crops(origin_image, picture_cells)
+
             if filtered and prompt_mode != 'prompt_layout_only_en':  # model output json failed, use filtered process
                 json_file_path = os.path.join(save_dir, f"{save_name}.json")
                 with open(json_file_path, 'w', encoding="utf-8") as w:
@@ -242,8 +316,8 @@ class DotsMOCRParser:
                     'layout_image_path': image_layout_path,
                 })
                 if prompt_mode != "prompt_layout_only_en":  # no text md when detection only
-                    md_content = layoutjson2md(origin_image, cells, text_key='text')
-                    md_content_no_hf = layoutjson2md(origin_image, cells, text_key='text', no_page_hf=True) # used for clean output or metric of omnidocbench、olmbench 
+                    md_content = layoutjson2md(origin_image, cells, text_key='text', describe_images=self.describe_images)
+                    md_content_no_hf = layoutjson2md(origin_image, cells, text_key='text', no_page_hf=True, describe_images=self.describe_images) # used for clean output or metric of omnidocbench、olmbench 
                     md_file_path = os.path.join(save_dir, f"{save_name}.md")
                     with open(md_file_path, "w", encoding="utf-8") as md_file:
                         md_file.write(md_content)
@@ -399,6 +473,10 @@ class DotsMOCRParser:
         else:
             raise ValueError(f"file extension {file_ext} not supported, supported extensions are {image_extensions} and pdf")
         
+        # Aggregate if requested (only makes sense for multi-page PDFs)
+        if self.aggregate and file_ext == '.pdf':
+            self.aggregate_results(results, save_dir, filename)
+
         print(f"Parsing finished, results saving to {save_dir}")
         with open(os.path.join(output_dir, os.path.basename(filename)+'.jsonl'), 'w', encoding="utf-8") as w:
             for result in results:
@@ -491,6 +569,14 @@ def main():
         "--custom_prompt", type=str, default=None,
         help="Custom prompt for free QA mode"
     )
+    parser.add_argument(
+        "--describe-image", action='store_true', default=False,
+        help="Generate text descriptions for images/figures instead of embedding base64 PNGs in markdown."
+    )
+    parser.add_argument(
+        "--aggregate", action='store_true', default=False,
+        help="Aggregate all pages into a single JSON and Markdown file (LLM-ready)."
+    )
     args = parser.parse_args()
 
     dots_mocr_parser = DotsMOCRParser(
@@ -507,6 +593,8 @@ def main():
         min_pixels=args.min_pixels,
         max_pixels=args.max_pixels,
         use_hf=args.use_hf,
+        describe_images=args.describe_image,
+        aggregate=args.aggregate
     )
 
     fitz_preprocess = not args.no_fitz_preprocess

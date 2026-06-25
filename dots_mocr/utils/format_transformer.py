@@ -142,7 +142,7 @@ def clean_text(text: str) -> str:
     return text
 
 
-def layoutjson2md(image: Image.Image, cells: list, text_key: str = 'text', no_page_hf: bool = False) -> str:
+def layoutjson2md(image: Image.Image, cells: list, text_key: str = 'text', no_page_hf: bool = False, describe_images: bool = False) -> str:
     """
     Converts a layout JSON format to Markdown.
     
@@ -163,13 +163,27 @@ def layoutjson2md(image: Image.Image, cells: list, text_key: str = 'text', no_pa
         x1, y1, x2, y2 = [int(coord) for coord in cell['bbox']]
         text = cell.get(text_key, "")
         
+        # Skip publisher artifacts as a fallback
+        if any(kw in text.lower() for kw in ["downloaded from", "downloaded for", "copyright ©", "licensed to", "prepared on", "all rights reserved"]):
+            continue
+
         if no_page_hf and cell['category'] in ['Page-header', 'Page-footer']:
             continue
         
         if cell['category'] == 'Picture':
-            image_crop = image.crop((x1, y1, x2, y2))
-            image_base64 = PILimage_to_base64(image_crop)
-            text_items.append(f"![]({image_base64})")
+            if describe_images:
+                desc = cell.get(text_key, "[Image]").strip()
+                if desc:
+                    quoted_desc = '\n> '.join(desc.splitlines())
+                    text_items.append(f"\n> {quoted_desc}")
+                else:
+                    text_items.append("\n> *[unclear image or figure]*: [No description]")
+            else:
+                # Original behavior: embed base64 image
+                image_crop = image.crop((x1, y1, x2, y2))
+                image_base64 = PILimage_to_base64(image_crop)
+                text_items.append(f"![]({image_base64})")
+
         elif cell['category'] == 'Formula':
             text_items.append(get_formula_in_markdown(text))
         else:            

@@ -15,6 +15,7 @@ dict_promptmode_to_prompt = {
 4. Constraints:
     - The output text must be the original text from the image, with no translation.
     - All layout elements must be sorted according to human reading order.
+    - **STRICTLY EXCLUDE PUBLISHER NOTICES:** Do not output any element that matches academic download/copyright artifacts. Specifically, omit any text block that begins with or contains: "Downloaded from", "Downloaded for", "Copyright ©", "Licensed to", "Prepared on", "Redistribution subject to", or "All rights reserved". These are non-content artifacts and must be completely left out.
 
 5. Final Output: The entire output must be a single JSON object.
 """,
@@ -43,4 +44,23 @@ dict_promptmode_to_prompt = {
     # "prompt_table_html": """Convert the table in this image to HTML.""",
     # "prompt_table_latex": """Convert the table in this image to LaTeX.""",
     # "prompt_formula_latex": """Convert the formula in this image to LaTeX.""",
+
+    "prompt_image_description": """Please output a concise, factual description of this image crop from a scientific document. This is a sub-task within a larger document parsing workflow; prioritize information density and brevity over exhaustive detail.
+
+1. Output Format: Begin with a descriptive tag formatted as *[tag_name]*: followed immediately by the description. Replace tag_name with a precise identifier (e.g., bar chart, microscopy image, schematic diagram, 3D plot, photograph).
+   Example: *[bar chart]*: The figure displays...
+
+2. Content Focus: Detail visible text, labels, axes, units, legends, and annotations. Describe primary data trends, relationships, or structural components. State the apparent scientific purpose or key takeaway if directly inferable.
+
+3. Formatting Rules: Use plain text. Reserve line breaks and simple lists (bullets/numbers) only for multi-panel figures, insets, or complex layouts where structure improves clarity. Do not use headers, code blocks, tables, or heavy markdown syntax.
+
+4. Constraints: 
+   - Strictly limit the description to 2-5 sentences (or equivalent structured lines).
+   - Maintain an objective, factual tone. Do not speculate, translate, or add external knowledge.
+   - If the crop is unclear, heavily cropped, or lacks meaningful content, state this directly instead of guessing.
+   - Remember: This is a focused visual summary, not a full document extraction. Prioritize brevity.
+
+5. Final Output: Output only the description starting with the contextual tag. Do not include introductory phrases, explanations, or additional formatting.
+"""
+
 }
