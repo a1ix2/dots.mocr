@@ -2,6 +2,7 @@
 
 import os
 import json
+import threading
 from tqdm import tqdm
 from multiprocessing.pool import ThreadPool, Pool
 import argparse
@@ -31,7 +32,7 @@ class DotsMOCRParser:
             temperature=0.1,
             top_p=1.0,
             max_completion_tokens=32768,
-            num_thread=64,
+            num_thread=8,
             dpi = 200, 
             output_dir="./output", 
             min_pixels=None,
@@ -40,6 +41,7 @@ class DotsMOCRParser:
             describe_images=False,
             describe_model_names=None,
             describe_max_tokens=512,
+            describe_num_thread=None,
             aggregate=False,
         ):
         self.dpi = dpi
@@ -73,14 +75,24 @@ class DotsMOCRParser:
         else:
             # default: reuse the OCR pool rather than pinning every crop to model #1
             self.describe_model_names = list(self.model_names)
+        # Description requests are capped globally (not per page): one in flight per
+        # description model by default, which matches the shipped router preset
+        # (desc-1/desc-2 at parallel=1).  Override with --describe_num_thread.
+        self.describe_num_thread = max(1, describe_num_thread or len(self.describe_model_names))
         self.aggregate = aggregate
 
         self.use_hf = use_hf
         if self.use_hf:
+            self.num_thread = 1
+            self.describe_num_thread = 1
+        self._describe_sem = threading.Semaphore(self.describe_num_thread)
+
+        if self.use_hf:
             self._load_hf_model()
-            print(f"use hf model, num_thread will be set to 1")
+            print("use hf model: page concurrency=1, description concurrency=1")
         else:
-            print(f"use vllm model, num_thread will be set to {self.num_thread}")        
+            print(f"use vllm model: page concurrency={self.num_thread}, "
+                  f"description concurrency={self.describe_num_thread}")
         assert self.min_pixels is None or self.min_pixels >= MIN_PIXELS
         assert self.max_pixels is None or self.max_pixels <= MAX_PIXELS
 
@@ -192,20 +204,23 @@ class DotsMOCRParser:
 
             prompt = self.get_prompt("prompt_image_description")
             try:
-                desc = self._inference_with_vllm(
-                    crop, prompt, prompt_mode="prompt_image_description",
-                    model_name=model_name,
-                    max_completion_tokens=self.describe_max_tokens,
-                )
+                with self._describe_sem:
+                    desc = self._inference_with_vllm(
+                        crop, prompt, prompt_mode="prompt_image_description",
+                        model_name=model_name,
+                        max_completion_tokens=self.describe_max_tokens,
+                    )
                 cell['text'] = desc.strip() if desc else "[Image]"
             except Exception as e:
                 print(f"Failed to describe image crop: {e}")
                 cell['text'] = "[Image]"
             return cell
 
-        # Process concurrently (max 8 threads to avoid overwhelming vLLM)
+        # One request per description model is in flight at a time; the semaphore
+        # enforces that globally across pages, the pool only bounds local threads.
         work = [(cell, names[i % len(names)]) for i, cell in enumerate(picture_cells)]
-        with ThreadPool(min(8, len(work))) as pool:
+        workers = 1 if self.use_hf else min(self.describe_num_thread, len(work))
+        with ThreadPool(max(1, workers)) as pool:
             pool.map(_describe_one, work)
 
     def aggregate_results(self, results, save_dir, filename):
@@ -463,10 +478,10 @@ class DotsMOCRParser:
             return self._parse_single_image(**task_args)
 
         if self.use_hf:
-            num_thread =  1
+            num_thread = 1
         else:
-            num_thread = min(total_pages, self.num_thread)
-        print(f"Parsing PDF with {total_pages} pages using {num_thread} threads...")
+            num_thread = max(1, min(total_pages, self.num_thread))
+        print(f"Parsing PDF with {total_pages} pages using {num_thread} concurrent page requests...")
 
         results = []
         with ThreadPool(num_thread) as pool:
@@ -578,8 +593,15 @@ def main():
         help=""
     )
     parser.add_argument(
-        "--num_thread", type=int, default=16,
-        help=""
+        "--num_thread", type=int, default=8,
+        help="Concurrent page requests (client side). Set this to the total number of "
+             "server slots, i.e. the sum of -np across the models/servers you round-robin "
+             "over (8 for 2 servers x np=4). This is not a CPU thread count."
+    )
+    parser.add_argument(
+        "--describe_num_thread", type=int, default=None,
+        help="Concurrent image-description requests. Default: one per "
+             "--describe_model_names entry (2 for desc-1,desc-2 at np=1)."
     )
     parser.add_argument(
         "--no_fitz_preprocess", action='store_true',
@@ -637,6 +659,7 @@ def main():
         describe_images=args.describe_image,
         describe_model_names=args.describe_model_names,
         describe_max_tokens=args.describe_max_tokens,
+        describe_num_thread=args.describe_num_thread,
         aggregate=args.aggregate
     )
 

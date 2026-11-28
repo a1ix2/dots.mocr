@@ -1,0 +1,95 @@
+; dots.mocr router-mode preset for llama-server
+;
+; One OCR model per GPU plus one Qwen3.5-4B (or other VLM) per GPU for
+; --describe-image.  Copy this file, edit the paths and the GPU device
+; names, then start the router with:
+;
+;   llama-server --models-preset /path/to/this.ini --models-max 4 \
+;                --no-ui --host 0.0.0.0 --port 8900
+;
+; The client then round-robins pages across the OCR models and picture
+; crops across the description models:
+;
+;   python -m dots_mocr.parser --ip <host> --port 8900 \
+;     --model_names dots.mocr-1,dots.mocr-2 \
+;     --describe_model_names desc-1,desc-2 \
+;     --num_thread 8 --describe_num_thread 2 \
+;     --describe-image --aggregate paper.pdf
+;
+;   --num_thread is the sum of the OCR `parallel` values (2 x 4 = 8 here).
+;   --describe_num_thread defaults to one per desc-* entry (2 here).
+;
+; Notes:
+;  * Paths below are placeholders. Use absolute paths on the serving host.
+;  * `device` values come from `llama-server --list-devices`
+;    (e.g. ROCm0/ROCm1, CUDA0/CUDA1).
+;  * c / parallel together decide the per-slot context: c=131072 with
+;    parallel=4 gives 32K tokens per OCR slot.  A page needs ~5.3K prompt
+;    tokens plus its output, so 32K leaves generous headroom.
+;  * The description models are small on purpose: they must coexist with
+;    the OCR model in the same card's VRAM.  Qwen3.5-4B Q6_K + F16 mmproj
+;    is ~4.2 GB of weights and ~5.5 GB of VRAM at 16K context (the value
+;    below).  32K also works and costs ~0.5 GB more; descriptions do not
+;    need it.  Unsloth's UD-Q6_K_XL is a drop-in swap if you want the
+;    slightly larger dynamic quant.
+;  * Qwen3.5 thinks by default.  `enable_thinking = false` is required for
+;    short descriptions, otherwise the 512-token cap is spent on the
+;    reasoning block instead of the caption.
+;  * If you do not want a separate description model, delete the desc-*
+;    sections and pass only --model_names; the parser falls back to the
+;    OCR pool for descriptions.
+
+version = 1
+
+[*]
+load-mode = none
+fit = off
+fa = on
+cache-ram = 0
+load-on-startup = true
+jinja = true
+threads = 4
+threads-batch = 4
+verbosity = 4
+
+; ---------------------------------------------------------------------------
+; OCR: one dots.mocr instance per GPU
+; ---------------------------------------------------------------------------
+
+[dots.mocr-1]
+model = /path/to/dots.mocr/dots.mocr-q8_0.gguf
+mmproj = /path/to/dots.mocr/mmproj-dots.mocr-f16.gguf
+device = ROCm0
+c = 131072
+parallel = 4
+ngl = 999
+
+[dots.mocr-2]
+model = /path/to/dots.mocr/dots.mocr-q8_0.gguf
+mmproj = /path/to/dots.mocr/mmproj-dots.mocr-f16.gguf
+device = ROCm1
+c = 131072
+parallel = 4
+ngl = 999
+
+; ---------------------------------------------------------------------------
+; Figure / illustration descriptions: one small general VLM per GPU
+; ---------------------------------------------------------------------------
+
+[desc-1]
+model = /path/to/qwen3.5-4b/Qwen3.5-4B-Q6_K.gguf
+mmproj = /path/to/qwen3.5-4b/mmproj-F16.gguf
+device = ROCm0
+c = 16384
+parallel = 1
+ngl = 999
+chat-template-kwargs = {"enable_thinking": false}
+
+[desc-2]
+model = /path/to/qwen3.5-4b/Qwen3.5-4B-Q6_K.gguf
+mmproj = /path/to/qwen3.5-4b/mmproj-F16.gguf
+device = ROCm1
+c = 16384
+parallel = 1
+ngl = 999
+chat-template-kwargs = {"enable_thinking": false}
