@@ -27,6 +27,7 @@ class DotsMOCRParser:
             ip='localhost',
             port=8000,
             model_name='model',
+            model_names=None,
             temperature=0.1,
             top_p=1.0,
             max_completion_tokens=32768,
@@ -37,6 +38,8 @@ class DotsMOCRParser:
             max_pixels=None,
             use_hf=False,
             describe_images=False,
+            describe_model_names=None,
+            describe_max_tokens=512,
             aggregate=False,
         ):
         self.dpi = dpi
@@ -45,7 +48,14 @@ class DotsMOCRParser:
         self.protocol = protocol
         self.ip = ip
         self.port = port
-        self.model_name = model_name
+        if model_names:
+            if isinstance(model_names, str):
+                model_names = [m.strip() for m in model_names.split(',') if m.strip()]
+            self.model_names = list(model_names)
+            self.model_name = self.model_names[0]
+        else:
+            self.model_names = [model_name]
+            self.model_name = model_name
         # default args for inference
         self.temperature = temperature
         self.top_p = top_p
@@ -55,6 +65,14 @@ class DotsMOCRParser:
         self.min_pixels = min_pixels
         self.max_pixels = max_pixels
         self.describe_images = describe_images
+        self.describe_max_tokens = describe_max_tokens
+        if describe_model_names:
+            if isinstance(describe_model_names, str):
+                describe_model_names = [m.strip() for m in describe_model_names.split(',') if m.strip()]
+            self.describe_model_names = list(describe_model_names)
+        else:
+            # default: reuse the OCR pool rather than pinning every crop to model #1
+            self.describe_model_names = list(self.model_names)
         self.aggregate = aggregate
 
         self.use_hf = use_hf
@@ -123,7 +141,7 @@ class DotsMOCRParser:
         )[0]
         return response
 
-    def _inference_with_vllm(self, image, prompt, prompt_mode):
+    def _inference_with_vllm(self, image, prompt, prompt_mode, model_name=None, max_completion_tokens=None):
         system_prompt = "You are a helpful assistant."
         if prompt_mode != "prompt_general":
             system_prompt = None
@@ -131,13 +149,13 @@ class DotsMOCRParser:
         response = inference_with_vllm(
             image,
             prompt, 
-            model_name=self.model_name,
+            model_name=model_name or self.model_name,
             protocol=self.protocol,
             ip=self.ip,
             port=self.port,
             temperature=self.temperature,
             top_p=self.top_p,
-            max_completion_tokens=self.max_completion_tokens,
+            max_completion_tokens=max_completion_tokens or self.max_completion_tokens,
             system_prompt=system_prompt,
         )
         return response
@@ -161,17 +179,24 @@ class DotsMOCRParser:
         return prompt
 
     def _describe_image_crops(self, origin_image: Image.Image, picture_cells: list) -> None:
-        """Concurrently describe picture crops and inject text into cells."""        
-        def _describe_one(cell):
+        """Concurrently describe picture crops and inject text into cells."""
+        names = self.describe_model_names or [self.model_name]
+
+        def _describe_one(item):
+            cell, model_name = item
             x1, y1, x2, y2 = [int(c) for c in cell['bbox']]
             crop = origin_image.crop((x1, y1, x2, y2))
-            
+
             # Resize crop to safe model input dimensions
             crop = fetch_image(crop, min_pixels=self.min_pixels, max_pixels=self.max_pixels)
-            
+
             prompt = self.get_prompt("prompt_image_description")
             try:
-                desc = self._inference_with_vllm(crop, prompt, prompt_mode="prompt_image_description")
+                desc = self._inference_with_vllm(
+                    crop, prompt, prompt_mode="prompt_image_description",
+                    model_name=model_name,
+                    max_completion_tokens=self.describe_max_tokens,
+                )
                 cell['text'] = desc.strip() if desc else "[Image]"
             except Exception as e:
                 print(f"Failed to describe image crop: {e}")
@@ -179,8 +204,9 @@ class DotsMOCRParser:
             return cell
 
         # Process concurrently (max 8 threads to avoid overwhelming vLLM)
-        with ThreadPool(min(8, len(picture_cells))) as pool:
-            pool.map(_describe_one, picture_cells)
+        work = [(cell, names[i % len(names)]) for i, cell in enumerate(picture_cells)]
+        with ThreadPool(min(8, len(work))) as pool:
+            pool.map(_describe_one, work)
 
     def aggregate_results(self, results, save_dir, filename):
         """
@@ -233,6 +259,7 @@ class DotsMOCRParser:
         fitz_preprocess=False,
         custom_prompt=None,
         temperature=None,
+        model_name=None,
         ):
         min_pixels, max_pixels = self.min_pixels, self.max_pixels
         if prompt_mode == "prompt_grounding_ocr":
@@ -254,7 +281,7 @@ class DotsMOCRParser:
         if self.use_hf:
             response = self._inference_with_hf(image, prompt)
         else:
-            response = self._inference_with_vllm(image, prompt, prompt_mode)
+            response = self._inference_with_vllm(image, prompt, prompt_mode, model_name=model_name)
         result = {'page_no': page_idx,
             "input_height": input_height,
             "input_width": input_width
@@ -428,6 +455,7 @@ class DotsMOCRParser:
                 "save_name": filename,
                 "source":"pdf",
                 "page_idx": i,
+                "model_name": self.model_names[i % len(self.model_names)],
             } for i, image in enumerate(images_origin)
         ]
 
@@ -530,6 +558,10 @@ def main():
         help=""
     )
     parser.add_argument(
+        "--model_names", type=str, default=None,
+        help="Comma-separated model names to round-robin pages across (llama-server router mode)."
+    )
+    parser.add_argument(
         "--temperature", type=float, default=0.1,
         help=""
     )
@@ -574,6 +606,14 @@ def main():
         help="Generate text descriptions for images/figures instead of embedding base64 PNGs in markdown."
     )
     parser.add_argument(
+        "--describe_model_names", type=str, default=None,
+        help="Comma-separated model names for image descriptions (router mode); defaults to --model_names."
+    )
+    parser.add_argument(
+        "--describe_max_tokens", type=int, default=512,
+        help="Max tokens for each image description (default: 512)."
+    )
+    parser.add_argument(
         "--aggregate", action='store_true', default=False,
         help="Aggregate all pages into a single JSON and Markdown file (LLM-ready)."
     )
@@ -584,6 +624,7 @@ def main():
         ip=args.ip,
         port=args.port,
         model_name=args.model_name,
+        model_names=args.model_names,
         temperature=args.temperature,
         top_p=args.top_p,
         max_completion_tokens=args.max_completion_tokens,
@@ -594,6 +635,8 @@ def main():
         max_pixels=args.max_pixels,
         use_hf=args.use_hf,
         describe_images=args.describe_image,
+        describe_model_names=args.describe_model_names,
+        describe_max_tokens=args.describe_max_tokens,
         aggregate=args.aggregate
     )
 
