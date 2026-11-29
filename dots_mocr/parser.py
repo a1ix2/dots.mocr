@@ -2,20 +2,32 @@
 
 import os
 import json
+import hashlib
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from tqdm import tqdm
 from multiprocessing.pool import ThreadPool, Pool
 import argparse
 from PIL import Image
 
+from dots_mocr.manifest import ManifestWriter
 from dots_mocr.model.inference import inference_with_vllm
 from dots_mocr.utils.consts import image_extensions, MIN_PIXELS, MAX_PIXELS
 from dots_mocr.utils.image_utils import get_image_by_fitz_doc, fetch_image, smart_resize
-from dots_mocr.utils.doc_utils import fitz_doc_to_image, load_images_from_pdf
+from dots_mocr.utils.doc_utils import iter_pdf_pages, pdf_page_count
 from dots_mocr.utils.prompts import dict_promptmode_to_prompt
 from dots_mocr.utils.layout_utils import post_process_output, draw_layout_on_image, pre_process_bboxes, parse_scene_text_output, post_process_scene_text, draw_scene_text_on_image, format_scene_text_to_markdown
 from dots_mocr.utils.svg_utils import extract_svg_from_response, svg_to_png, create_comparison_image
 from dots_mocr.utils.format_transformer import layoutjson2md
+
+
+def _sha256_file(path, chunk_size=1024 * 1024):
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(chunk_size), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 class DotsMOCRParser:
@@ -460,39 +472,141 @@ class DotsMOCRParser:
         
     def parse_pdf(self, input_path, filename, prompt_mode, save_dir):
         print(f"loading pdf: {input_path}")
-        images_origin = load_images_from_pdf(input_path, dpi=self.dpi)
-        total_pages = len(images_origin)
-        tasks = [
-            {
-                "origin_image": image,
-                "prompt_mode": prompt_mode,
-                "save_dir": save_dir,
-                "save_name": filename,
-                "source":"pdf",
-                "page_idx": i,
-                "model_name": self.model_names[i % len(self.model_names)],
-            } for i, image in enumerate(images_origin)
-        ]
-
-        def _execute_task(task_args):
-            return self._parse_single_image(**task_args)
-
-        if self.use_hf:
-            num_thread = 1
-        else:
-            num_thread = max(1, min(total_pages, self.num_thread))
+        total_pages = pdf_page_count(input_path)
+        num_thread = 1 if self.use_hf else max(1, min(total_pages, self.num_thread))
         print(f"Parsing PDF with {total_pages} pages using {num_thread} concurrent page requests...")
 
+        manifest_path = os.path.join(save_dir, "manifest.jsonl")
+        run_meta = {
+            "input": os.path.abspath(input_path),
+            "input_size": os.path.getsize(input_path),
+            "input_sha256": _sha256_file(input_path),
+            "page_count": total_pages,
+            "dpi": self.dpi,
+            "prompt_mode": prompt_mode,
+            "model_names": list(self.model_names),
+            "describe_images": bool(self.describe_images),
+            "describe_model_names": list(self.describe_model_names) if self.describe_images else [],
+            "max_completion_tokens": self.max_completion_tokens,
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+        }
+        manifest = ManifestWriter(manifest_path, run_meta)
         results = []
-        with ThreadPool(num_thread) as pool:
-            with tqdm(total=total_pages, desc="Processing PDF pages") as pbar:
-                for result in pool.imap_unordered(_execute_task, tasks):
-                    results.append(result)
-                    pbar.update(1)
+        counts = {"ok": 0, "degraded": 0, "error": 0}
+        failed_pages = []
 
-        results.sort(key=lambda x: x["page_no"])
-        for i in range(len(results)):
-            results[i]['file_path'] = input_path
+        def _process_page(page_idx, image, render_error):
+            started = time.perf_counter()
+            model_name = self.model_names[page_idx % len(self.model_names)]
+            if render_error is not None:
+                return {
+                    "page_no": page_idx,
+                    "status": "error",
+                    "model": model_name,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                    "error": {"type": "PageRenderError", "message": str(render_error)[:2000]},
+                }
+            try:
+                result = self._parse_single_image(
+                    origin_image=image,
+                    prompt_mode=prompt_mode,
+                    save_dir=save_dir,
+                    save_name=filename,
+                    source="pdf",
+                    page_idx=page_idx,
+                    model_name=model_name,
+                )
+                status = "degraded" if result.get("filtered") else "ok"
+                return {
+                    "page_no": page_idx,
+                    "status": status,
+                    "model": model_name,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                    "input_width": result.get("input_width"),
+                    "input_height": result.get("input_height"),
+                    "filtered": bool(result.get("filtered")),
+                    "artifacts": {
+                        "json": result.get("layout_info_path"),
+                        "jpg": result.get("layout_image_path"),
+                        "md": result.get("md_content_path"),
+                        "md_nohf": result.get("md_content_nohf_path"),
+                    },
+                    "result": result,
+                }
+            except Exception as e:
+                return {
+                    "page_no": page_idx,
+                    "status": "error",
+                    "model": model_name,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                    "error": {"type": type(e).__name__, "message": str(e)[:2000]},
+                }
+
+        # Keep only a small window of rendered pages alive.  Rendering happens
+        # in the main thread as the window is refilled; workers own the images
+        # that are already submitted.
+        window = max(num_thread + 4, 4)
+        pages = iter_pdf_pages(input_path, dpi=self.dpi)
+        executor = ThreadPoolExecutor(max_workers=num_thread)
+        pending = {}
+        interrupted = False
+        try:
+            def _fill_window():
+                while len(pending) < window:
+                    try:
+                        page_idx, image, render_error = next(pages)
+                    except StopIteration:
+                        return
+                    future = executor.submit(_process_page, page_idx, image, render_error)
+                    pending[future] = page_idx
+
+            _fill_window()
+            with tqdm(total=total_pages, desc="Processing PDF pages") as pbar:
+                while pending:
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        pending.pop(future, None)
+                        record = future.result()
+                        status = record.get("status", "error")
+                        counts[status] = counts.get(status, 0) + 1
+                        if status == "error":
+                            failed_pages.append(record["page_no"])
+                        else:
+                            results.append(record["result"])
+                        # The full result dict belongs to the per-page JSONL;
+                        # the manifest gets paths and status only.
+                        manifest.page({k: v for k, v in record.items() if k != "result"})
+                        pbar.update(1)
+                    _fill_window()
+        except KeyboardInterrupt:
+            interrupted = True
+            raise
+        except Exception as e:
+            manifest.close(
+                status="failed",
+                error={"type": type(e).__name__, "message": str(e)[:2000]},
+            )
+            raise
+        finally:
+            pages.close()
+            executor.shutdown(wait=True)
+            if interrupted:
+                manifest.close(status="interrupted")
+            else:
+                manifest.close(status="complete_with_errors" if failed_pages else "complete")
+
+        results.sort(key=lambda x: x.get("page_no", 0))
+        for result in results:
+            result["file_path"] = input_path
+
+        print(
+            f"Manifest: {total_pages} pages "
+            f"({counts.get('ok', 0)} ok, {counts.get('degraded', 0)} degraded, "
+            f"{counts.get('error', 0)} failed) -> {manifest_path}"
+        )
+        if failed_pages:
+            print(f"Failed pages: {sorted(failed_pages)}")
         return results
 
     def parse_file(self, 
@@ -521,6 +635,9 @@ class DotsMOCRParser:
             self.aggregate_results(results, save_dir, filename)
 
         print(f"Parsing finished, results saving to {save_dir}")
+        # Deprecated: this flat result index is kept for compatibility.  The
+        # durable record is <save_dir>/manifest.jsonl; this view will be
+        # replaced by an explicit export/reader derived from the manifest.
         with open(os.path.join(output_dir, os.path.basename(filename)+'.jsonl'), 'w', encoding="utf-8") as w:
             for result in results:
                 w.write(json.dumps(result, ensure_ascii=False) + '\n')
