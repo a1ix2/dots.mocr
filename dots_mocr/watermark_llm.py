@@ -380,10 +380,15 @@ def apply_verdicts(cells, verdicts):
             continue
 
         if label == LABEL_CONTENT:
+            # Only a cell with an actual text_clean projection had publisher
+            # material removed.  A strong signal in untouched text (a DOI in a
+            # reference) is a rule false positive, so the LLM verdict clears it.
+            had_removal = bool(cell.get("text_clean"))
             cell["is_watermark"] = False
+            cell["has_watermark"] = had_removal
             cell["watermark_ambiguous"] = False
             cell["watermark_reason"] = (
-                "llm_no_remaining_watermark" if cell.get("has_watermark") else "llm_content"
+                "llm_no_remaining_watermark" if had_removal else "llm_content"
             )
             cell["watermark_source"] = "llm"
             cell["watermark_confidence"] = confidence

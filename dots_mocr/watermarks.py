@@ -169,12 +169,16 @@ def mark_watermarks(cells, page_width, page_height):
             reason = "page_number"
         elif strong:
             if content_signal:
-                has_watermark = True
                 reason = "publisher_line"
                 cleaned = strip_publisher_watermarks(text, category)
-                if cleaned and cleaned != text:
+                removed = bool(cleaned and cleaned != text)
+                if removed:
                     text_clean = cleaned
-                if not cleaned or _has_strong(cleaned):
+                    has_watermark = True
+                # A strong signal inside real content (a DOI in a reference,
+                # for example) is not a removal.  Leave it ambiguous rather
+                # than claiming watermark material was stripped.
+                if not removed or _has_strong(cleaned):
                     ambiguous = True
             else:
                 is_watermark = True
