@@ -39,6 +39,7 @@ import fitz
 from dots_mocr.utils.doc_utils import fitz_doc_to_image
 from dots_mocr.utils.format_transformer import layoutjson2md
 from dots_mocr.utils.layout_utils import format_scene_text_to_markdown
+from dots_mocr.watermarks import mark_watermarks, cleaned_cells
 
 
 LAYOUT_MODES = {
@@ -165,6 +166,7 @@ def render_document(doc_dir: str, output_dir: str | None = None, pages=None):
             status = rec.get("status")
             artifacts = rec.get("artifacts") or {}
             json_path = artifacts.get("json")
+            cleaned_json_path = artifacts.get("cleaned_json")
             raw_path = artifacts.get("raw")
 
             if status != "ok":
@@ -195,20 +197,34 @@ def render_document(doc_dir: str, output_dir: str | None = None, pages=None):
                 if origin_image is None:
                     skipped.append((page_no, "source page could not be rendered"))
                     continue
+
+                if cleaned_json_path and os.path.exists(cleaned_json_path):
+                    try:
+                        cleaned_data = _read_json(cleaned_json_path)
+                    except (OSError, json.JSONDecodeError) as exc:
+                        skipped.append((page_no, f"unreadable cleaned JSON: {exc}"))
+                        continue
+                else:
+                    # Older manifests have no cleaned projection; derive it.
+                    width = rec.get("input_width") or origin_image.width
+                    height = rec.get("input_height") or origin_image.height
+                    marked, _ = mark_watermarks(data, width, height)
+                    cleaned_data = cleaned_cells(marked)
+
                 md = layoutjson2md(
                     origin_image, data, text_key="text", describe_images=describe_images
                 )
-                md_nohf = layoutjson2md(
-                    origin_image, data, text_key="text", no_page_hf=True,
+                md_cleaned = layoutjson2md(
+                    origin_image, cleaned_data, text_key="text",
                     describe_images=describe_images,
                 )
                 _write_text(base + ".md", md)
-                _write_text(base + "_nohf.md", md_nohf)
+                _write_text(base + "_cleaned.md", md_cleaned)
                 rendered.append({
                     "page_no": page_no,
                     "md": base + ".md",
-                    "md_nohf": base + "_nohf.md",
-                    "content": {"cells": data},
+                    "md_cleaned": base + "_cleaned.md",
+                    "content": {"cells": cleaned_data},
                 })
 
             elif prompt_mode == SCENE_MODE:
@@ -259,7 +275,7 @@ def render_document(doc_dir: str, output_dir: str | None = None, pages=None):
     if rendered:
         combined_md = []
         for item in rendered:
-            md_path = item.get("md_nohf") or item.get("md")
+            md_path = item.get("md_cleaned") or item.get("md")
             content = _read_text(md_path).strip()
             if content:
                 combined_md.append(content)

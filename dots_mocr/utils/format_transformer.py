@@ -142,45 +142,6 @@ def clean_text(text: str) -> str:
     return text
 
 
-_WATERMARK_MARKERS = (
-    "downloaded from",
-    "downloaded for",
-    "copyright ©",
-    "licensed to",
-    "prepared on",
-    "all rights reserved",
-)
-
-# A trailing "© 1999 Publisher. All rights reserved." sentence; the 200-char
-# bound keeps the match from swallowing a long body that merely contains a
-# copyright notice somewhere before the end.
-_COPYRIGHT_TAIL = re.compile(
-    r"(?is)\s*(?:©|\(c\)|copyright)\s*\d{4}.{0,200}?all rights reserved\.?\s*$"
-)
-_ALL_RIGHTS_TAIL = re.compile(r"(?is)\s*all rights reserved\.?\s*$")
-_DOWNLOAD_LINE = re.compile(
-    r"(?im)^\s*(?:downloaded from|downloaded for|prepared on|licensed to)\b.*$"
-)
-
-
-def strip_publisher_watermarks(text: str, category: str) -> str:
-    """Remove publisher watermarks without dropping legitimate body text.
-
-    Header/footer cells that look like publisher watermarks are dropped
-    entirely.  In body cells, a trailing copyright sentence or a standalone
-    "Downloaded from ..." line is removed and the rest of the cell is kept.
-    """
-    if not text:
-        return ""
-    lower = text.lower()
-    if category in ("Page-header", "Page-footer") and any(m in lower for m in _WATERMARK_MARKERS):
-        return ""
-    text = _COPYRIGHT_TAIL.sub("", text)
-    text = _ALL_RIGHTS_TAIL.sub("", text)
-    text = _DOWNLOAD_LINE.sub("", text)
-    return text.strip()
-
-
 def layoutjson2md(image: Image.Image, cells: list, text_key: str = 'text', no_page_hf: bool = False, describe_images: bool = False) -> str:
     """
     Converts a layout JSON format to Markdown.
@@ -201,13 +162,6 @@ def layoutjson2md(image: Image.Image, cells: list, text_key: str = 'text', no_pa
     for i, cell in enumerate(cells):
         x1, y1, x2, y2 = [int(coord) for coord in cell['bbox']]
         text = cell.get(text_key) or ""
-
-        # Drop watermark-only headers/footers, but never discard a body cell
-        # just because it ends with a copyright line (abstracts often do).
-        if cell['category'] != 'Picture':
-            text = strip_publisher_watermarks(text, cell['category'])
-            if not text:
-                continue
 
         if no_page_hf and cell['category'] in ['Page-header', 'Page-footer']:
             continue

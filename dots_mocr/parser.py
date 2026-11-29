@@ -13,6 +13,7 @@ from PIL import Image
 
 from dots_mocr.manifest import ManifestWriter
 from dots_mocr.model.inference import inference_with_vllm
+from dots_mocr.watermarks import mark_watermarks, cleaned_cells
 from dots_mocr.utils.consts import image_extensions, MIN_PIXELS, MAX_PIXELS
 from dots_mocr.utils.image_utils import get_image_by_fitz_doc, fetch_image, smart_resize
 from dots_mocr.utils.doc_utils import iter_pdf_pages, pdf_page_count
@@ -248,7 +249,7 @@ class DotsMOCRParser:
         # 1. Aggregate JSON: [{"page_no": 0, "cells": [...]}, {"page_no": 1, "cells": [...]}, ...]
         combined_json = []
         for res in sorted_results:
-            json_path = res.get("layout_info_path")
+            json_path = res.get("cleaned_info_path") or res.get("layout_info_path")
             if json_path and os.path.exists(json_path):
                 with open(json_path, 'r', encoding='utf-8') as f:
                     cells = json.load(f)
@@ -262,12 +263,12 @@ class DotsMOCRParser:
             json.dump(combined_json, f, ensure_ascii=False, indent=2)
         print(f"Saved combined JSON to: {combined_json_path}")
 
-        # 2. Aggregate Markdown: Concatenates _nohf.md files with clear page separators
+        # 2. Aggregate Markdown: Concatenates _cleaned.md files with clear page separators
         combined_md_path = os.path.join(save_dir, f"{filename}_combined.md")
         with open(combined_md_path, 'w', encoding='utf-8') as out_f:
             for i, res in enumerate(sorted_results):
-                # Prefer nohf version, fallback to standard md if layout-only mode was used
-                md_path = res.get("md_content_nohf_path") or res.get("md_content_path")
+                # Prefer the cleaned version, fallback to standard md if layout-only mode was used
+                md_path = res.get("md_content_cleaned_path") or res.get("md_content_path")
                 if md_path and os.path.exists(md_path):
                     with open(md_path, 'r', encoding='utf-8') as in_f:
                         content = in_f.read().strip()
@@ -370,29 +371,45 @@ class DotsMOCRParser:
                     print(f"Error drawing layout on image: {e}")
                     image_with_layout = origin_image
 
+                if isinstance(cells, list):
+                    cells, wm_stats = mark_watermarks(cells, origin_image.width, origin_image.height)
+                    cleaned = cleaned_cells(cells)
+                else:
+                    cleaned = None
+
                 json_file_path = os.path.join(save_dir, f"{save_name}.json")
                 with open(json_file_path, 'w', encoding="utf-8") as w:
                     json.dump(cells, w, ensure_ascii=False)
+
+                cleaned_json_path = None
+                if cleaned is not None:
+                    cleaned_json_path = os.path.join(save_dir, f"{save_name}_cleaned.json")
+                    with open(cleaned_json_path, 'w', encoding="utf-8") as w:
+                        json.dump(cleaned, w, ensure_ascii=False)
 
                 image_layout_path = os.path.join(save_dir, f"{save_name}.jpg")
                 image_with_layout.save(image_layout_path)
                 result.update({
                     'layout_info_path': json_file_path,
+                    'cleaned_info_path': cleaned_json_path,
                     'layout_image_path': image_layout_path,
                 })
                 if prompt_mode != "prompt_layout_only_en":  # no text md when detection only
                     md_content = layoutjson2md(origin_image, cells, text_key='text', describe_images=self.describe_images)
-                    md_content_no_hf = layoutjson2md(origin_image, cells, text_key='text', no_page_hf=True, describe_images=self.describe_images) # used for clean output or metric of omnidocbench、olmbench 
                     md_file_path = os.path.join(save_dir, f"{save_name}.md")
                     with open(md_file_path, "w", encoding="utf-8") as md_file:
                         md_file.write(md_content)
-                    md_nohf_file_path = os.path.join(save_dir, f"{save_name}_nohf.md")
-                    with open(md_nohf_file_path, "w", encoding="utf-8") as md_file:
-                        md_file.write(md_content_no_hf)
+                    md_cleaned_path = None
+                    if cleaned is not None:
+                        md_cleaned_content = layoutjson2md(origin_image, cleaned, text_key='text', describe_images=self.describe_images)
+                        md_cleaned_path = os.path.join(save_dir, f"{save_name}_cleaned.md")
+                        with open(md_cleaned_path, "w", encoding="utf-8") as md_file:
+                            md_file.write(md_cleaned_content)
                     result.update({
                         'md_content_path': md_file_path,
-                        'md_content_nohf_path': md_nohf_file_path,
+                        'md_content_cleaned_path': md_cleaned_path,
                     })
+
         elif prompt_mode in ['prompt_scene_spotting']:
             instances, failed = post_process_scene_text(response, origin_image, image, min_pixels, max_pixels)
             
@@ -556,10 +573,11 @@ class DotsMOCRParser:
                     "filtered": bool(result.get("filtered")),
                     "artifacts": {
                         "json": result.get("layout_info_path"),
+                        "cleaned_json": result.get("cleaned_info_path"),
                         "raw": result.get("raw_output_path"),
                         "jpg": result.get("layout_image_path"),
                         "md": result.get("md_content_path"),
-                        "md_nohf": result.get("md_content_nohf_path"),
+                        "md_cleaned": result.get("md_content_cleaned_path"),
                     },
                     "result": result,
                 }
