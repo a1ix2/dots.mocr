@@ -702,12 +702,80 @@ python3 dots_mocr/parser.py demo/demo_image1.jpg --prompt prompt_ocr
 <details>
 <summary><b>Output Results</b></summary>
 
-1.  **Structured Layout Data** (`demo_image1.json`): A JSON file containing the detected layout elements, including their bounding boxes, categories, and extracted text.
-2.  **Processed Markdown File** (`demo_image1.md`): A Markdown file generated from the concatenated text of all detected cells.
-    *   An additional version, `demo_image1_nohf.md`, is also provided, which excludes page headers and footers for compatibility with benchmarks like Omnidocbench and olmOCR-bench.
-3.  **Layout Visualization** (`demo_image1.jpg`): The original image with the detected layout bounding boxes drawn on it.
+For a single image, the parser writes `<stem>.json`, `<stem>.raw.txt`, `<stem>.jpg`,
+`<stem>.md`, and `<stem>_cleaned.json` / `<stem>_cleaned.md`.  For a PDF, the
+same files are written per page under `<output>/<stem>/`, named
+`<stem>_page_N.*`, together with a `manifest.jsonl` run journal.
+
+1.  **Full structured JSON** (`<stem>_page_N.json`): every detected cell, its
+    original text, bounding box, category, and watermark marks.  This is the
+    audit record; content is never rewritten here.
+2.  **Cleaned structured JSON** (`<stem>_page_N_cleaned.json`): the projection
+    used by downstream text.  Whole-cell publisher watermarks are omitted and
+    content cells use `text_clean` when publisher material was removed.
+    Ambiguous cells remain, with their marks, until the optional LLM pass
+    resolves them.
+3.  **Raw model output** (`<stem>_page_N.raw.txt`): the exact completion,
+    written before parsing.  On by default; disable with `--no-raw-output`.
+4.  **Markdown** (`<stem>_page_N.md` and `<stem>_page_N_cleaned.md`): the full
+    Markdown is the audit view and deliberately keeps headers, footers, and
+    watermark text.  Use `_cleaned.md` (or the combined view) for summaries and
+    retrieval.
+5.  **Layout visualization** (`<stem>_page_N.jpg`): the source page with the
+    detected layout boxes drawn on it.
+6.  **Run manifest** (`manifest.jsonl`): an append-only JSONL journal.  It starts
+    with a run header, appends one record per finished page, and ends with a
+    `run_end` record.  A run without `run_end` did not finish.  A rerun appends
+    a new run record and page records to the manifest; page artifacts at the
+    same paths are rewritten.
+7.  **Combined views** (`--aggregate`): `<stem>_combined.json` and
+    `<stem>_combined.md` use the cleaned cells, not the audit view.
 
 </details>
+
+### Watermark cleaning and durable PDF runs
+
+For layout parsing, the parser always runs a deterministic watermark pass.  It
+marks:
+
+*   `is_watermark` — the whole cell is publisher boilerplate;
+*   `has_watermark` — a content cell had watermark material removed;
+*   `watermark_ambiguous` — weak signals only; the cell is kept in the cleaned
+    view;
+*   `watermark_source`, `watermark_reason`, `watermark_confidence`, and
+    `text_clean` — provenance for the decision.
+
+Publisher material includes running headers/footers, page numbers, DOI/PII,
+copyright and licence lines, and download stamps.  Scholarly metadata such as
+received/accepted dates, MSC codes, and corresponding-author notes is treated as
+content, not as a watermark.  The full `.md` remains the audit view; only
+`_cleaned.*` and combined views are filtered.
+
+The optional LLM pass is opt-in and only sees cells the rules could not settle:
+ambiguous cells, plus content cells whose rule-cleaned text still contains a
+strong publisher marker.  It never paraphrases: it can mark a whole cell as a
+watermark, or name exact spans, which are validated against the sent text before
+anything changes.  Requests are batched and cached across pages.
+
+```bash
+python3 dots_mocr/parser.py book.pdf --watermark-llm \
+    --watermark_model_name desc-1
+```
+
+The model must be served by the same router endpoint.  If
+`--watermark_model_name` is omitted, the first `--describe_model_names` entry is
+used, falling back to the first `--model_names` entry.  The pass is off by
+default because a wrong decision can remove scholarly content.
+
+To render views from an existing run without calling a model:
+
+```bash
+python3 -m dots_mocr.render output/<stem> [--pages 0,3-5]
+```
+
+This reads `manifest.jsonl` and the page artifacts; layout rendering needs the
+original PDF path recorded in the manifest.  The parser still writes its own
+Markdown for compatibility in this branch.
 
 
 ## 4. Demo
