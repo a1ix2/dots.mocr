@@ -219,10 +219,15 @@ def _normalize_whitespace(text):
 
 
 def remove_spans(text, spans):
-    """Remove exact spans; return None if any span is not literally present."""
+    """Remove exact, unique spans; return None if any span is not safe to remove.
+
+    A span that occurs more than once is rejected rather than removed
+    everywhere: a short publisher phrase can also occur inside real content,
+    and the conservative failure is to leave the cell unchanged.
+    """
     cleaned = text
     for span in spans:
-        if not span or span not in cleaned:
+        if not span or cleaned.count(span) != 1:
             return None
         cleaned = cleaned.replace(span, " ")
     cleaned = _normalize_whitespace(cleaned)
