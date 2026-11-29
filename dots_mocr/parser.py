@@ -54,6 +54,7 @@ class DotsMOCRParser:
             describe_model_names=None,
             describe_max_tokens=512,
             describe_num_thread=None,
+            keep_raw_output=True,
             aggregate=False,
         ):
         self.dpi = dpi
@@ -80,6 +81,7 @@ class DotsMOCRParser:
         self.max_pixels = max_pixels
         self.describe_images = describe_images
         self.describe_max_tokens = describe_max_tokens
+        self.keep_raw_output = keep_raw_output
         if describe_model_names:
             if isinstance(describe_model_names, str):
                 describe_model_names = [m.strip() for m in describe_model_names.split(',') if m.strip()]
@@ -315,6 +317,15 @@ class DotsMOCRParser:
         }
         if source == 'pdf':
             save_name = f"{save_name}_page_{page_idx}"
+
+        # Keep the model's exact completion, before any parsing/cleanup.  This
+        # is what makes re-parsing or re-rendering possible without inference.
+        if self.keep_raw_output:
+            raw_output_path = os.path.join(save_dir, f"{save_name}.raw.txt")
+            with open(raw_output_path, "w", encoding="utf-8") as raw_file:
+                raw_file.write(response if response is not None else "")
+            result['raw_output_path'] = raw_output_path
+
         if prompt_mode in ['prompt_layout_all_en', 'prompt_layout_only_en', 'prompt_grounding_ocr', 'prompt_web_parsing']:
             cells, filtered = post_process_output(
                 response, 
@@ -437,28 +448,44 @@ class DotsMOCRParser:
                 image_layout_path = os.path.join(save_dir, f"{save_name}.jpg")
                 origin_image.save(image_layout_path)
             
+            # Structured result (raw response is kept separately)
+            json_file_path = os.path.join(save_dir, f"{save_name}.json")
+            with open(json_file_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "prompt_mode": prompt_mode,
+                    "has_svg": bool(has_svg),
+                    "svg": svg_content if has_svg else None,
+                }, f, ensure_ascii=False, indent=2)
+
             # Markdown 直接放原始输出
             md_file_path = os.path.join(save_dir, f"{save_name}.md")
             md_content = f"# Generated SVG Code\n\n```xml\n{response}\n```"
             with open(md_file_path, "w", encoding="utf-8") as f:
                 f.write(md_content)
-            
+
             result.update({
+                'layout_info_path': json_file_path,
                 'layout_image_path': image_layout_path,
                 'md_content_path': md_file_path,
             })
         else:
             image_layout_path = os.path.join(save_dir, f"{save_name}.jpg")
             origin_image.save(image_layout_path)
-            result.update({
-                'layout_image_path': image_layout_path,
-            })
+
+            json_file_path = os.path.join(save_dir, f"{save_name}.json")
+            with open(json_file_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "prompt_mode": prompt_mode,
+                    "text": response,
+                }, f, ensure_ascii=False, indent=2)
 
             md_content = response
             md_file_path = os.path.join(save_dir, f"{save_name}.md")
             with open(md_file_path, "w", encoding="utf-8") as md_file:
                 md_file.write(md_content)
             result.update({
+                'layout_info_path': json_file_path,
+                'layout_image_path': image_layout_path,
                 'md_content_path': md_file_path,
             })
 
@@ -490,6 +517,7 @@ class DotsMOCRParser:
             "max_completion_tokens": self.max_completion_tokens,
             "temperature": self.temperature,
             "top_p": self.top_p,
+            "raw_output": bool(self.keep_raw_output),
         }
         manifest = ManifestWriter(manifest_path, run_meta)
         results = []
@@ -528,6 +556,7 @@ class DotsMOCRParser:
                     "filtered": bool(result.get("filtered")),
                     "artifacts": {
                         "json": result.get("layout_info_path"),
+                        "raw": result.get("raw_output_path"),
                         "jpg": result.get("layout_image_path"),
                         "md": result.get("md_content_path"),
                         "md_nohf": result.get("md_content_nohf_path"),
@@ -535,11 +564,13 @@ class DotsMOCRParser:
                     "result": result,
                 }
             except Exception as e:
+                raw_path = os.path.join(save_dir, f"{filename}_page_{page_idx}.raw.txt")
                 return {
                     "page_no": page_idx,
                     "status": "error",
                     "model": model_name,
                     "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                    "artifacts": {"raw": raw_path if os.path.exists(raw_path) else None},
                     "error": {"type": type(e).__name__, "message": str(e)[:2000]},
                 }
 
@@ -714,6 +745,11 @@ def main():
              "--describe_model_names entry (2 for desc-1,desc-2 at np=1)."
     )
     parser.add_argument(
+        "--no-raw-output", dest="keep_raw_output", action="store_false",
+        default=True,
+        help="Do not save the raw model response for each page (default: save it)."
+    )
+    parser.add_argument(
         "--no_fitz_preprocess", action='store_true',
         help="False will use tikz dpi upsample pipeline, good for images which has been render with low dpi, but maybe result in higher computational costs"
     )
@@ -770,6 +806,7 @@ def main():
         describe_model_names=args.describe_model_names,
         describe_max_tokens=args.describe_max_tokens,
         describe_num_thread=args.describe_num_thread,
+        keep_raw_output=args.keep_raw_output,
         aggregate=args.aggregate
     )
 
