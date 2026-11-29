@@ -361,7 +361,6 @@ def apply_verdicts(cells, verdicts):
         if confidence < MIN_CONFIDENCE:
             stats["low_confidence"] += 1
             continue
-        stats["applied"] += 1
 
         if label == LABEL_WATERMARK:
             cell["is_watermark"] = True
@@ -371,6 +370,7 @@ def apply_verdicts(cells, verdicts):
             cell["watermark_reason"] = "llm_watermark"
             cell["watermark_source"] = "llm"
             cell["watermark_confidence"] = confidence
+            stats["applied"] += 1
             stats["whole_cell_watermark"] += 1
             continue
 
@@ -382,6 +382,7 @@ def apply_verdicts(cells, verdicts):
             )
             cell["watermark_source"] = "llm"
             cell["watermark_confidence"] = confidence
+            stats["applied"] += 1
             stats["content"] += 1
             continue
 
@@ -398,6 +399,7 @@ def apply_verdicts(cells, verdicts):
         cell["watermark_reason"] = "llm_span_removal"
         cell["watermark_source"] = "llm"
         cell["watermark_confidence"] = confidence
+        stats["applied"] += 1
         stats["span_cleaned"] += 1
 
     return out, stats
