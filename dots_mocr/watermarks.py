@@ -17,10 +17,12 @@ Marks are advisory data, never deletions:
     watermark_confidence  1.0 strong rule, 0.5 weak/ambiguous
     text_clean            content with the watermark material removed
 
-Deliberate gating choice for the optional LLM pass: only content cells where
-the rule cleaner leaves watermark markers should be sent for rewriting.  A
-cell the rules already cleaned (like an abstract with a trailing copyright
-line) must not be paraphrased.  The LLM pass itself is not implemented here.
+Deliberate gating choice for the optional LLM pass (`watermark_llm.py`): only
+cells with unresolved rule marks are sent to it.  Ambiguous cells are sent by
+definition.  A content cell is sent only if it still has a strong publisher
+signal after the rule cleaner ran.  A cell the rules already cleaned (like an
+abstract with a trailing copyright line) must not be paraphrased; the LLM pass
+is for the residue, not a second full cleanup.
 """
 
 import re
@@ -77,6 +79,11 @@ DOWNLOAD_LINE = re.compile(
 
 def _has_strong(text):
     return any(p.search(text) for p in STRONG_PATTERNS)
+
+
+def has_strong_watermark_signal(text):
+    """Public form of the strong publisher check, used by the LLM gate."""
+    return _has_strong(text or "")
 
 
 def _has_weak(text):
@@ -201,6 +208,21 @@ def mark_watermarks(cells, page_width, page_height):
         out.append(marked)
 
     return out, stats
+
+
+def count_watermarks(marked_cells):
+    """Count the marked cells after an optional LLM pass."""
+    stats = {"watermark": 0, "content_with_watermark": 0, "ambiguous": 0, "content": 0}
+    for cell in marked_cells:
+        if cell.get("is_watermark"):
+            stats["watermark"] += 1
+        elif cell.get("has_watermark"):
+            stats["content_with_watermark"] += 1
+        elif cell.get("watermark_ambiguous"):
+            stats["ambiguous"] += 1
+        else:
+            stats["content"] += 1
+    return stats
 
 
 def cleaned_cells(marked_cells):

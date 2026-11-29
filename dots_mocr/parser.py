@@ -12,8 +12,14 @@ import argparse
 from PIL import Image
 
 from dots_mocr.manifest import ManifestWriter
-from dots_mocr.model.inference import inference_with_vllm
-from dots_mocr.watermarks import mark_watermarks, cleaned_cells
+from dots_mocr.model.inference import inference_with_vllm, inference_text_with_vllm
+from dots_mocr.watermarks import mark_watermarks, cleaned_cells, count_watermarks
+from dots_mocr.watermark_llm import (
+    SYSTEM_PROMPT as WATERMARK_SYSTEM_PROMPT,
+    PROMPT_VERSION as WATERMARK_PROMPT_VERSION,
+    WatermarkLLMClassifier,
+    resolve_watermarks,
+)
 from dots_mocr.utils.consts import image_extensions, MIN_PIXELS, MAX_PIXELS
 from dots_mocr.utils.image_utils import get_image_by_fitz_doc, fetch_image, smart_resize
 from dots_mocr.utils.doc_utils import iter_pdf_pages, pdf_page_count
@@ -57,6 +63,10 @@ class DotsMOCRParser:
             describe_num_thread=None,
             keep_raw_output=True,
             aggregate=False,
+            watermark_llm=False,
+            watermark_model_name=None,
+            watermark_max_tokens=512,
+            watermark_batch_size=8,
         ):
         self.dpi = dpi
 
@@ -102,12 +112,34 @@ class DotsMOCRParser:
             self.describe_num_thread = 1
         self._describe_sem = threading.Semaphore(self.describe_num_thread)
 
+        self.watermark_llm = bool(watermark_llm)
+        self.watermark_model_name = None
+        self.watermark_max_tokens = watermark_max_tokens
+        self.watermark_batch_size = max(1, int(watermark_batch_size))
+        self._watermark_classifier = None
+        if self.watermark_llm:
+            if self.use_hf:
+                raise ValueError("--watermark-llm requires the server backend, not --use_hf")
+            self.watermark_model_name = (
+                watermark_model_name
+                or (self.describe_model_names[0] if self.describe_model_names else self.model_name)
+            )
+            self._watermark_classifier = WatermarkLLMClassifier(
+                infer=self._inference_text,
+                model_name=self.watermark_model_name,
+                batch_size=self.watermark_batch_size,
+                max_tokens=self.watermark_max_tokens,
+            )
+
         if self.use_hf:
             self._load_hf_model()
             print("use hf model: page concurrency=1, description concurrency=1")
         else:
             print(f"use vllm model: page concurrency={self.num_thread}, "
                   f"description concurrency={self.describe_num_thread}")
+            if self.watermark_llm:
+                print(f"watermark LLM pass: model={self.watermark_model_name}, "
+                      f"batch={self.watermark_batch_size}")
         assert self.min_pixels is None or self.min_pixels >= MIN_PIXELS
         assert self.max_pixels is None or self.max_pixels <= MAX_PIXELS
 
@@ -186,6 +218,18 @@ class DotsMOCRParser:
             system_prompt=system_prompt,
         )
         return response
+
+    def _inference_text(self, prompt):
+        """Text-only completion for the optional watermark adjudication pass."""
+        return inference_text_with_vllm(
+            prompt,
+            model_name=self.watermark_model_name,
+            protocol=self.protocol,
+            ip=self.ip,
+            port=self.port,
+            max_completion_tokens=self.watermark_max_tokens,
+            system_prompt=WATERMARK_SYSTEM_PROMPT,
+        )
 
     def get_prompt(self, prompt_mode, bbox=None, origin_image=None, image=None, min_pixels=None, max_pixels=None, custom_prompt=None):
         prompt = dict_promptmode_to_prompt[prompt_mode]
@@ -372,7 +416,14 @@ class DotsMOCRParser:
                     image_with_layout = origin_image
 
                 if isinstance(cells, list):
-                    cells, wm_stats = mark_watermarks(cells, origin_image.width, origin_image.height)
+                    cells, _ = mark_watermarks(cells, origin_image.width, origin_image.height)
+                    if self.watermark_llm:
+                        cells, llm_stats = resolve_watermarks(
+                            cells, origin_image.width, origin_image.height,
+                            self._watermark_classifier,
+                        )
+                        result['watermark_llm'] = llm_stats
+                    result['watermark_stats'] = count_watermarks(cells)
                     cleaned = cleaned_cells(cells)
                 else:
                     cleaned = None
@@ -535,6 +586,12 @@ class DotsMOCRParser:
             "temperature": self.temperature,
             "top_p": self.top_p,
             "raw_output": bool(self.keep_raw_output),
+            "watermark_llm": self.watermark_llm,
+            "watermark_model": self.watermark_model_name if self.watermark_llm else None,
+            "watermark_prompt_version": (
+                WATERMARK_PROMPT_VERSION if self.watermark_llm else None
+            ),
+            "watermark_batch_size": self.watermark_batch_size if self.watermark_llm else None,
         }
         manifest = ManifestWriter(manifest_path, run_meta)
         results = []
@@ -579,6 +636,8 @@ class DotsMOCRParser:
                         "md": result.get("md_content_path"),
                         "md_cleaned": result.get("md_content_cleaned_path"),
                     },
+                    "watermark_stats": result.get("watermark_stats"),
+                    "watermark_llm": result.get("watermark_llm"),
                     "result": result,
                 }
             except Exception as e:
@@ -800,6 +859,25 @@ def main():
         help="Max tokens for each image description (default: 512)."
     )
     parser.add_argument(
+        "--watermark-llm", dest="watermark_llm", action='store_true', default=False,
+        help="Ask a small text model to adjudicate only the cells the rule-based "
+             "watermark pass could not settle (ambiguous cells, and content cells "
+             "where a strong publisher marker remains). Off by default."
+    )
+    parser.add_argument(
+        "--watermark_model_name", type=str, default=None,
+        help="Model for --watermark-llm (default: the first --describe_model_names "
+             "entry, else the first --model_names entry)."
+    )
+    parser.add_argument(
+        "--watermark_max_tokens", type=int, default=512,
+        help="Max tokens for one watermark-adjudication request (default: 512)."
+    )
+    parser.add_argument(
+        "--watermark_batch_size", type=int, default=8,
+        help="Cells per watermark-adjudication request (default: 8)."
+    )
+    parser.add_argument(
         "--aggregate", action='store_true', default=False,
         help="Aggregate all pages into a single JSON and Markdown file (LLM-ready)."
     )
@@ -825,7 +903,11 @@ def main():
         describe_max_tokens=args.describe_max_tokens,
         describe_num_thread=args.describe_num_thread,
         keep_raw_output=args.keep_raw_output,
-        aggregate=args.aggregate
+        aggregate=args.aggregate,
+        watermark_llm=args.watermark_llm,
+        watermark_model_name=args.watermark_model_name,
+        watermark_max_tokens=args.watermark_max_tokens,
+        watermark_batch_size=args.watermark_batch_size,
     )
 
     fitz_preprocess = not args.no_fitz_preprocess

@@ -47,3 +47,42 @@ def inference_with_vllm(
         print(f"request error: {e}")
         return None
 
+
+def inference_text_with_vllm(
+        prompt,
+        protocol="http",
+        ip="localhost",
+        port=8000,
+        temperature=0.0,
+        top_p=1.0,
+        max_completion_tokens=512,
+        model_name='rednote-hilab/dots.mocr',
+        system_prompt=None,
+        ):
+    """Text-only chat completion, used for watermark adjudication.
+
+    This deliberately does not send an image.  The watermark pass works on the
+    OCR text and geometry that are already in the page JSON, so it can run on a
+    small text model and never re-runs the vision encoder.
+    """
+    addr = f"{protocol}://{ip}:{port}/v1"
+    client = OpenAI(api_key="{}".format(os.environ.get("API_KEY", "0")), base_url=addr)
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+    try:
+        response = client.chat.completions.create(
+            messages=messages,
+            model=model_name,
+            max_completion_tokens=max_completion_tokens,
+            temperature=temperature,
+            top_p=top_p,
+        )
+        return response.choices[0].message.content
+    except Exception as e:
+        # A failed adjudication is not a failed page: the caller keeps the
+        # deterministic marks and the page is still usable.
+        print(f"watermark text request error: {e}")
+        return None
+
