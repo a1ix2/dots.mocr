@@ -120,3 +120,50 @@ def load_images_from_pdf(pdf_file, dpi=200, start_page_id=0, end_page_id=None) -
                     continue
                 images.append(img)
     return images
+
+
+def pdf_page_count(pdf_file) -> int:
+    """Return the number of pages without rendering any of them."""
+    with fitz.open(pdf_file) as doc:
+        return doc.page_count
+
+
+def iter_pdf_pages(pdf_file, dpi=200, start_page_id=0, end_page_id=None):
+    """Yield (page_index, PIL image or None, error message or None) lazily.
+
+    Only one page is rendered per iteration; the caller controls how many
+    yielded images are kept alive at once.  A page that cannot be rendered or
+    is rejected by the oversized-embedded-image guard yields an error instead
+    of aborting the whole document, so the caller can record it and continue.
+
+    The generator keeps the PDF open until it is exhausted or closed.
+    """
+    with fitz.open(pdf_file) as doc:
+        last = doc.page_count - 1
+        if end_page_id is None or end_page_id < 0 or end_page_id > last:
+            end_page_id = last
+        start = max(0, start_page_id)
+
+        for index in range(start, end_page_id + 1):
+            try:
+                page = doc[index]
+            except Exception as e:
+                yield index, None, f"page open failed: {e}"
+                continue
+
+            is_safe, reason = is_page_safe_to_render(page)
+            if not is_safe:
+                yield index, None, f"unsafe page: {reason}"
+                continue
+
+            try:
+                image = fitz_doc_to_image(page, target_dpi=dpi)
+            except Exception as e:
+                yield index, None, f"render failed: {e}"
+                continue
+
+            if image is None:
+                yield index, None, "empty page"
+                continue
+
+            yield index, image, None
