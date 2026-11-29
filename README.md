@@ -767,6 +767,20 @@ The model must be served by the same router endpoint.  If
 used, falling back to the first `--model_names` entry.  The pass is off by
 default because a wrong decision can remove scholarly content.
 
+On 16 GB MI50/Radeon VII cards, the full 8 page workers plus two describers can
+queue long figure descriptions long enough to time out.  A tested gentler
+setting is 4 page requests, one description worker, and a separate text model
+for the watermark pass:
+
+```bash
+python3 dots_mocr/parser.py book.pdf --output ./output \
+    --model_names dots.mocr-1,dots.mocr-2 \
+    --describe_model_names desc-1,desc-2 \
+    --num_thread 4 --describe_num_thread 1 \
+    --describe-image --aggregate --watermark-llm \
+    --watermark_model_name desc-2
+```
+
 To render views from an existing run without calling a model:
 
 ```bash

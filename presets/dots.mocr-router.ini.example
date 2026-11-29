@@ -38,6 +38,10 @@
 ;  * If you do not want a separate description model, delete the desc-*
 ;    sections and pass only --model_names; the parser falls back to the
 ;    OCR pool for descriptions.
+;  * For 16 GB MI50/Radeon VII cards, 8 page workers plus two describers can
+;    queue a long figure description long enough to time out.  A tested
+;    gentler setting is --num_thread 4 --describe_num_thread 1, with the
+;    watermark pass on the other desc model (--watermark_model_name desc-2).
 
 version = 1
 
