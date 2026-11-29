@@ -635,13 +635,6 @@ class DotsMOCRParser:
             self.aggregate_results(results, save_dir, filename)
 
         print(f"Parsing finished, results saving to {save_dir}")
-        # Deprecated: this flat result index is kept for compatibility.  The
-        # durable record is <save_dir>/manifest.jsonl; this view will be
-        # replaced by an explicit export/reader derived from the manifest.
-        with open(os.path.join(output_dir, os.path.basename(filename)+'.jsonl'), 'w', encoding="utf-8") as w:
-            for result in results:
-                w.write(json.dumps(result, ensure_ascii=False) + '\n')
-
         return results
 
 
