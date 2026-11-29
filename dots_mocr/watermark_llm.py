@@ -27,6 +27,7 @@ from dots_mocr.watermarks import has_strong_watermark_signal
 
 
 PROMPT_VERSION = "v1"
+MIN_CONFIDENCE = 0.5
 
 LABEL_WATERMARK = "watermark"
 LABEL_CONTENT = "content"
@@ -298,7 +299,11 @@ class WatermarkLLMClassifier:
             text = candidate_text(cell)
             if not text:
                 continue
-            key = (cell.get("category", ""), text)
+            key = (
+                cell.get("category", ""),
+                text,
+                bool(cell.get("has_watermark") and cell.get("text_clean")),
+            )
             cached = self._cached(key)
             if cached is not None:
                 verdicts[index] = dict(cached)
@@ -344,6 +349,7 @@ def apply_verdicts(cells, verdicts):
         "span_cleaned": 0,
         "content": 0,
         "rejected_spans": 0,
+        "low_confidence": 0,
     }
 
     for index, verdict in verdicts.items():
@@ -352,6 +358,9 @@ def apply_verdicts(cells, verdicts):
         cell = out[index]
         label = verdict["label"]
         confidence = verdict.get("confidence", 0.5)
+        if confidence < MIN_CONFIDENCE:
+            stats["low_confidence"] += 1
+            continue
         stats["applied"] += 1
 
         if label == LABEL_WATERMARK:

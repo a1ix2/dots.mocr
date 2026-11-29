@@ -58,15 +58,24 @@ def inference_text_with_vllm(
         max_completion_tokens=512,
         model_name='rednote-hilab/dots.mocr',
         system_prompt=None,
+        timeout=120.0,
         ):
     """Text-only chat completion, used for watermark adjudication.
 
     This deliberately does not send an image.  The watermark pass works on the
     OCR text and geometry that are already in the page JSON, so it can run on a
     small text model and never re-runs the vision encoder.
+
+    The short timeout and disabled retries keep a sick text model from holding
+    page workers indefinitely; the caller keeps the deterministic marks.
     """
     addr = f"{protocol}://{ip}:{port}/v1"
-    client = OpenAI(api_key="{}".format(os.environ.get("API_KEY", "0")), base_url=addr)
+    client = OpenAI(
+        api_key="{}".format(os.environ.get("API_KEY", "0")),
+        base_url=addr,
+        timeout=timeout,
+        max_retries=0,
+    )
     messages = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
