@@ -1,3 +1,5 @@
+#!/usr/bin/env python
+
 """Render consumable views from a dots.mocr manifest and structured page results.
 
 This is a pure reader.  It never calls a model:
