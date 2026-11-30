@@ -7,10 +7,10 @@ dots.mocr
 
 
 <div align="left">
-  <a href="https://dotsocr.xiaohongshu.com" target="_blank" rel="noopener noreferrer"><strong>🖥️ Live Demo</strong></a> | 
-  <a href="https://arxiv.org/abs/2603.13032v1" target="_blank" rel="noopener noreferrer"><strong>📄 arXiv</strong></a> | 
-  <a href="assets/wechat.jpg" target="_blank" rel="noopener noreferrer"><strong>💬 WeChat</strong></a> | 
-  <a href="https://www.xiaohongshu.com/user/profile/683ffe42000000001d021a4c" target="_blank" rel="noopener noreferrer"><strong>📕 rednote</strong></a> | 
+  <a href="https://dotsocr.xiaohongshu.com" target="_blank" rel="noopener noreferrer"><strong>🖥️ Live Demo</strong></a> |
+  <a href="https://arxiv.org/abs/2603.13032v1" target="_blank" rel="noopener noreferrer"><strong>📄 arXiv</strong></a> |
+  <a href="assets/wechat.jpg" target="_blank" rel="noopener noreferrer"><strong>💬 WeChat</strong></a> |
+  <a href="https://www.xiaohongshu.com/user/profile/683ffe42000000001d021a4c" target="_blank" rel="noopener noreferrer"><strong>📕 rednote</strong></a> |
   <a href="https://x.com/rednotehilab" target="_blank" rel="noopener noreferrer"><strong>🐦 X</strong></a>
 </div>
 
@@ -22,7 +22,7 @@ dots.mocr
 
 Designed for comprehensive parsing, **dots.mocr** seamlessly recognizes both diverse human scripts and structured graphical content. Its core capabilities encompass grounding, recognition, semantic understanding, and interactive dialogue.
 
-## News 
+## News
 * ```2026.3.19 ``` 🚀 We present [dots.mocr](https://huggingface.co/rednote-hilab/dots.mocr). Beyond achieving state-of-the-art (SOTA) performance in standard multilingual document parsing among models of comparable size, **dots.mocr** excels at converting structured graphics (e.g., charts, UI layouts, scientific figures and etc.) directly into SVG code. Additionally, the model retains comparable performance in general vision tasks to Qwen3-VL-4B. Simultaneously, we are releasing [dots.mocr-svg](https://huggingface.co/rednote-hilab/dots.mocr-svg), a variant specifically optimized for robust image-to-SVG parsing tasks. More information can be found [in the paper](https://arxiv.org/abs/2603.13032v1).
 
 
@@ -97,7 +97,7 @@ Designed for comprehensive parsing, **dots.mocr** seamlessly recognizes both div
 </table>
 
 
-> **Notes:** 
+> **Notes:**
 > - Results for Gemini 3 Pro, PaddleOCR-VL-1.5, and GLM-OCR were obtained via APIs, while HuanyuanOCR results were generated using local inference.
 > - The Elo score evaluation was conducted using Gemini 3 Flash. The prompt can be found at: [Elo Score Prompt](tools/elo_score_prompt.py). These results are consistent with the findings on [ocrarena](https://www.ocrarena.ai/battle).
 
@@ -461,7 +461,7 @@ Visual languages (e.g., charts, graphics, chemical formulas, logos) encapsulate 
 
 
 > **Note:**
-> - We use the ISVGEN metric from [UniSVG](https://ryanlijinke.github.io/) to evaluate the parsing result. For benchmarks that do not natively support image parsing, we use the original images as input, and calculate the ISVGEN score between the rendered output and the original image. 
+> - We use the ISVGEN metric from [UniSVG](https://ryanlijinke.github.io/) to evaluate the parsing result. For benchmarks that do not natively support image parsing, we use the original images as input, and calculate the ISVGEN score between the rendered output and the original image.
 > - [OCRVerse](https://github.com/DocTron-hub/OCRVerse) results are derived from various code formats (e.g., SVG, Python), whereas results for Gemini 3 Pro and dots.mocr are based specifically on SVG code.
 > - Due to the capacity constraints of a 3B-parameter VLM, dots.mocr may not excel in all tasks yet like svg. To complement this, we are simultaneously releasing dots.mocr-svg. We plan to further address these limitations in future updates.
 
@@ -571,16 +571,16 @@ CUDA_VISIBLE_DEVICES=0 vllm serve rednote-hilab/dots.mocr --tensor-parallel-size
 CUDA_VISIBLE_DEVICES=0 vllm serve rednote-hilab/dots.mocr-svg --tensor-parallel-size 1 --gpu-memory-utilization 0.9 --chat-template-content-format string --trust-remote-code
 
 # vLLM API Demo
-# See dots_mocr/model/inference.py and dots_mocr/utils/prompts.py for details on parameter and prompt settings 
+# See dots_mocr/model/inference.py and dots_mocr/utils/prompts.py for details on parameter and prompt settings
 # that help achieve the best output quality.
 ## document parsing
-python3 ./demo/demo_vllm.py --prompt_mode prompt_layout_all_en 
-## web parsing 
-python3 ./demo/demo_vllm.py --prompt_mode prompt_web_parsing --image_path ./assets/showcase/origin/webpage_1.png
+python3 ./demo/demo_vllm.py --prompt-mode prompt_layout_all_en
+## web parsing
+python3 ./demo/demo_vllm.py --prompt-mode prompt_web_parsing --image-path ./assets/showcase/origin/webpage_1.png
 ## scene spoting
-python3 ./demo/demo_vllm.py --prompt_mode prompt_scene_spotting --image_path ./assets/showcase/origin/scene_1.jpg
+python3 ./demo/demo_vllm.py --prompt-mode prompt_scene_spotting --image-path ./assets/showcase/origin/scene_1.jpg
 ## image parsing with svg code
-python3 ./demo/demo_vllm_svg.py --prompt_mode prompt_image_to_svg 
+python3 ./demo/demo_vllm_svg.py --prompt-mode prompt_image_to_svg
 ## general qa
 python3 ./demo/demo_vllm_general.py
 ```
@@ -644,8 +644,8 @@ messages = [
 
 # Preparation for inference
 text = processor.apply_chat_template(
-    messages, 
-    tokenize=False, 
+    messages,
+    tokenize=False,
     add_generation_prompt=True
 )
 image_inputs, video_inputs = process_vision_info(messages)
@@ -678,14 +678,14 @@ Please refer to [CPU inference](https://github.com/rednote-hilab/dots.ocr/issues
 
 
 ## 3. Document Parse
-**Based on vLLM server**, you can parse an image or a pdf file using the following commands:
+**Based on the OpenAI-compatible server**, you can parse an image or a PDF with:
 ```bash
 
 # Parse all layout info, both detection and recognition
 # Parse a single image
 python3 dots_mocr/parser.py demo/demo_image1.jpg
 # Parse a single PDF
-python3 dots_mocr/parser.py demo/demo_pdf1.pdf  --num_thread 64  # try bigger num_threads for pdf with a large number of pages
+python3 dots_mocr/parser.py demo/demo_pdf1.pdf --num-threads 8
 
 # Layout detection only
 python3 dots_mocr/parser.py demo/demo_image1.jpg --prompt prompt_layout_only_en
@@ -693,19 +693,25 @@ python3 dots_mocr/parser.py demo/demo_image1.jpg --prompt prompt_layout_only_en
 # Parse text only, except Page-header and Page-footer
 python3 dots_mocr/parser.py demo/demo_image1.jpg --prompt prompt_ocr
 
-
+# Render Markdown from the structured artifacts (no model calls)
+python3 -m dots_mocr.render output/demo_pdf1
 ```
-**Based on Transformers**, you can parse an image or a pdf file using the same commands above, just add `--use_hf true`. 
 
-> Notice: transformers is slower than vllm, if you want to use demo/* with transformers，just add `use_hf=True` in `DotsMOCRParser(..,use_hf=True)`
+**Based on Transformers**, use the same commands and add `--use-hf`.
+
+> Notice: Transformers is slower than the server backend.  Programmatically,
+> pass `use_hf=True` to `DotsMOCRParser(...)`.
 
 <details>
 <summary><b>Output Results</b></summary>
 
-For a single image, the parser writes `<stem>.json`, `<stem>.raw.txt`, `<stem>.jpg`,
-`<stem>.md`, and `<stem>_cleaned.json` / `<stem>_cleaned.md`.  For a PDF, the
-same files are written per page under `<output>/<stem>/`, named
-`<stem>_page_N.*`, together with a `manifest.jsonl` run journal.
+The parser writes only structured artifacts.  Markdown is produced by
+`dots_mocr.render`, which reads the manifest and can be rerun without a model.
+
+For a single image, the parser writes `<stem>.json`, `<stem>_cleaned.json`,
+`<stem>.raw.txt`, `<stem>.jpg`, and `manifest.jsonl` under
+`<output>/<stem>/`.  For a PDF, the same artifacts are written per page as
+`<stem>_page_N.*`, plus the run `manifest.jsonl`.
 
 1.  **Full structured JSON** (`<stem>_page_N.json`): every detected cell, its
     original text, bounding box, category, and watermark marks.  This is the
@@ -717,19 +723,19 @@ same files are written per page under `<output>/<stem>/`, named
     resolves them.
 3.  **Raw model output** (`<stem>_page_N.raw.txt`): the exact completion,
     written before parsing.  On by default; disable with `--no-raw-output`.
-4.  **Markdown** (`<stem>_page_N.md` and `<stem>_page_N_cleaned.md`): the full
-    Markdown is the audit view and deliberately keeps headers, footers, and
-    watermark text.  Use `_cleaned.md` (or the combined view) for summaries and
-    retrieval.
-5.  **Layout visualization** (`<stem>_page_N.jpg`): the source page with the
+4.  **Layout visualization** (`<stem>_page_N.jpg`): the source page with the
     detected layout boxes drawn on it.
-6.  **Run manifest** (`manifest.jsonl`): an append-only JSONL journal.  It starts
+5.  **Run manifest** (`manifest.jsonl`): an append-only JSONL journal.  It starts
     with a run header, appends one record per finished page, and ends with a
     `run_end` record.  A run without `run_end` did not finish.  A rerun appends
     a new run record and page records to the manifest; page artifacts at the
     same paths are rewritten.
-7.  **Combined views** (`--aggregate`): `<stem>_combined.json` and
-    `<stem>_combined.md` use the cleaned cells, not the audit view.
+6.  **Per-page Markdown** (`<stem>_page_N.md` and `<stem>_page_N_cleaned.md`,
+    or `<stem>.md` for a single image): written by the renderer.  The full
+    Markdown is the audit view and deliberately keeps headers, footers, and
+    watermark text.  Use `_cleaned.md` for summaries and retrieval.
+7.  **Combined views** (`<stem>_combined.md` and `<stem>_combined.json`): always
+    written by the renderer; they use the cleaned cells, not the audit view.
 
 </details>
 
@@ -748,8 +754,8 @@ marks:
 Publisher material includes running headers/footers, page numbers, DOI/PII,
 copyright and licence lines, and download stamps.  Scholarly metadata such as
 received/accepted dates, MSC codes, and corresponding-author notes is treated as
-content, not as a watermark.  The full `.md` remains the audit view; only
-`_cleaned.*` and combined views are filtered.
+content, not as a watermark.  The renderer's full `.md` remains the audit
+view; only `_cleaned.*` and combined views are filtered.
 
 The optional LLM pass is opt-in and only sees cells the rules could not settle:
 ambiguous cells, plus content cells whose rule-cleaned text still contains a
@@ -759,12 +765,12 @@ anything changes.  Requests are batched and cached across pages.
 
 ```bash
 python3 dots_mocr/parser.py book.pdf --watermark-llm \
-    --watermark_model_name desc-1
+    --watermark-model-name desc-1
 ```
 
 The model must be served by the same router endpoint.  If
-`--watermark_model_name` is omitted, the first `--describe_model_names` entry is
-used, falling back to the first `--model_names` entry.  The pass is off by
+`--watermark-model-name` is omitted, the first `--describe-model-names` entry is
+used, falling back to the first `--model-names` entry.  The pass is off by
 default because a wrong decision can remove scholarly content.
 
 On 16 GB MI50/Radeon VII cards, the full 8 page workers plus two describers can
@@ -774,22 +780,26 @@ for the watermark pass:
 
 ```bash
 python3 dots_mocr/parser.py book.pdf --output ./output \
-    --model_names dots.mocr-1,dots.mocr-2 \
-    --describe_model_names desc-1,desc-2 \
-    --num_thread 4 --describe_num_thread 1 \
-    --describe-image --aggregate --watermark-llm \
-    --watermark_model_name desc-2
+    --model-names dots.mocr-1,dots.mocr-2 \
+    --describe-model-names desc-1,desc-2 \
+    --num-threads 4 --describe-num-threads 1 \
+    --describe-images --watermark-llm \
+    --watermark-model-name desc-2
 ```
 
-To render views from an existing run without calling a model:
+To render Markdown from an existing run without calling a model:
 
 ```bash
 python3 -m dots_mocr.render output/<stem> [--pages 0,3-5]
+python3 -m dots_mocr.render output/<stem> --picture-images link
 ```
 
 This reads `manifest.jsonl` and the page artifacts; layout rendering needs the
-original PDF path recorded in the manifest.  The parser still writes its own
-Markdown for compatibility in this branch.
+original PDF or image path recorded in the manifest.  Picture cells are embedded
+as JPEG data URIs by default.  With `--picture-images link`, each crop is saved
+as `<page-stem>_picture_N.jpg` next to the Markdown and linked relatively.  If the run
+was parsed with `--describe-images`, the descriptions are used instead of
+images.
 
 
 ## 4. Demo
@@ -831,31 +841,31 @@ Have fun with the [live demo](https://dotsocr.xiaohongshu.com/).
   - **Table&Formula**: The extraction of complex tables and mathematical formulas persists as a difficult task given the model's compact architecture.
   - **Picture**: We have adopted an SVG code representation for parsing structured graphics; however, the performance has yet to achieve the desired level of robustness.
 
-- **Parsing Failures:** While we have reduced the rate of parsing failures compared to the previous version, these issues may still occur occasionally. We remain committed to further resolving these edge cases in future updates. 
+- **Parsing Failures:** While we have reduced the rate of parsing failures compared to the previous version, these issues may still occur occasionally. We remain committed to further resolving these edge cases in future updates.
 
 
 # Citation
 
 ```BibTeX
 @misc{zheng2026multimodalocrparsedocuments,
-      title={Multimodal OCR: Parse Anything from Documents}, 
+      title={Multimodal OCR: Parse Anything from Documents},
       author={Handong Zheng and Yumeng Li and Kaile Zhang and Liang Xin and Guangwei Zhao and Hao Liu and Jiayu Chen and Jie Lou and Jiyu Qiu and Qi Fu and Rui Yang and Shuo Jiang and Weijian Luo and Weijie Su and Weijun Zhang and Xingyu Zhu and Yabin Li and Yiwei ma and Yu Chen and Zhaohui Yu and Guang Yang and Colin Zhang and Lei Zhang and Yuliang Liu and Xiang Bai},
       year={2026},
       eprint={2603.13032},
       archivePrefix={arXiv},
       primaryClass={cs.CV},
-      url={https://arxiv.org/abs/2603.13032}, 
+      url={https://arxiv.org/abs/2603.13032},
 }
 ```
 
 ```BibTeX
 @misc{li2025dotsocrmultilingualdocumentlayout,
-      title={dots.ocr: Multilingual Document Layout Parsing in a Single Vision-Language Model}, 
+      title={dots.ocr: Multilingual Document Layout Parsing in a Single Vision-Language Model},
       author={Yumeng Li and Guang Yang and Hao Liu and Bowen Wang and Colin Zhang},
       year={2025},
       eprint={2512.02498},
       archivePrefix={arXiv},
       primaryClass={cs.CV},
-      url={https://arxiv.org/abs/2512.02498}, 
+      url={https://arxiv.org/abs/2512.02498},
 }
 ```
