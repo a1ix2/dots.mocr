@@ -1,7 +1,7 @@
 ; dots.mocr router-mode preset for llama-server
 ;
 ; One OCR model per GPU plus one Qwen3.5-4B (or other VLM) per GPU for
-; --describe-image.  Copy this file, edit the paths and the GPU device
+; --describe-images.  Copy this file, edit the paths and the GPU device
 ; names, then start the router with:
 ;
 ;   llama-server --models-preset /path/to/this.ini --models-max 4 \
@@ -11,13 +11,15 @@
 ; crops across the description models:
 ;
 ;   python -m dots_mocr.parser --ip <host> --port 8900 \
-;     --model_names dots.mocr-1,dots.mocr-2 \
-;     --describe_model_names desc-1,desc-2 \
-;     --num_thread 8 --describe_num_thread 2 \
-;     --describe-image --aggregate paper.pdf
+;     --model-names dots.mocr-1,dots.mocr-2 \
+;     --describe-model-names desc-1,desc-2 \
+;     --num-threads 8 --describe-num-threads 2 \
+;     --describe-images paper.pdf
 ;
-;   --num_thread is the sum of the OCR `parallel` values (2 x 4 = 8 here).
-;   --describe_num_thread defaults to one per desc-* entry (2 here).
+;   python -m dots_mocr.render output/paper
+;
+;   --num-threads is the sum of the OCR `parallel` values (2 x 4 = 8 here).
+;   --describe-num-threads defaults to one per desc-* entry (2 here).
 ;
 ; Notes:
 ;  * Paths below are placeholders. Use absolute paths on the serving host.
@@ -36,12 +38,12 @@
 ;    short descriptions, otherwise the 512-token cap is spent on the
 ;    reasoning block instead of the caption.
 ;  * If you do not want a separate description model, delete the desc-*
-;    sections and pass only --model_names; the parser falls back to the
+;    sections and pass only --model-names; the parser falls back to the
 ;    OCR pool for descriptions.
 ;  * For 16 GB MI50/Radeon VII cards, 8 page workers plus two describers can
 ;    queue a long figure description long enough to time out.  A tested
-;    gentler setting is --num_thread 4 --describe_num_thread 1, with the
-;    watermark pass on the other desc model (--watermark_model_name desc-2).
+;    gentler setting is --num-threads 4 --describe-num-threads 1, with the
+;    watermark pass on the other desc model (--watermark-model-name desc-2).
 
 version = 1
 

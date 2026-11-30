@@ -1,4 +1,4 @@
-import fitz
+import pymupdf
 import numpy as np
 import enum
 from pydantic import BaseModel, Field
@@ -23,7 +23,7 @@ def get_matrix(page, dpi_default=200, max_pixels=11289600):
         factor = (max_pixels / (rect.width * rect.height)) ** 0.5
     else:
         factor = dpi_default / 72
-    mat = fitz.Matrix(factor, factor)
+    mat = pymupdf.Matrix(factor, factor)
     return mat
 
 def is_page_safe_to_render(page, max_image_pixels=30_000_000):
@@ -69,7 +69,7 @@ def is_page_safe_to_render(page, max_image_pixels=30_000_000):
     return True, "页面所有图片尺寸都在安全范围内。"
 
 def fitz_doc_to_image(doc, target_dpi=200, origin_dpi=None) -> dict:
-    """Convert fitz.Document to image, Then convert the image to numpy array.
+    """Convert pymupdf.Document to image, Then convert the image to numpy array.
 
     Args:
         doc (_type_): pymudoc page
@@ -79,7 +79,7 @@ def fitz_doc_to_image(doc, target_dpi=200, origin_dpi=None) -> dict:
         dict:  {'img': numpy array, 'width': width, 'height': height }
     """
     from PIL import Image
-    # mat = fitz.Matrix(target_dpi / 72, target_dpi / 72)
+    # mat = pymupdf.Matrix(target_dpi / 72, target_dpi / 72)
     mat = get_matrix(doc, target_dpi)
     pm = doc.get_pixmap(matrix=mat, alpha=False)
     if pm.width == 0 or pm.height == 0:
@@ -87,7 +87,7 @@ def fitz_doc_to_image(doc, target_dpi=200, origin_dpi=None) -> dict:
         return None
         
     if pm.width > 4500 or pm.height > 4500:
-        mat = fitz.Matrix(72 / 72, 72 / 72)  # use fitz default dpi
+        mat = pymupdf.Matrix(72 / 72, 72 / 72)  # use PyMuPDF default dpi
         pm = doc.get_pixmap(matrix=mat, alpha=False)
 
     image = Image.frombytes('RGB', (pm.width, pm.height), pm.samples)
@@ -96,7 +96,7 @@ def fitz_doc_to_image(doc, target_dpi=200, origin_dpi=None) -> dict:
 
 def load_images_from_pdf(pdf_file, dpi=200, start_page_id=0, end_page_id=None) -> list:
     images = []
-    with fitz.open(pdf_file) as doc:
+    with pymupdf.open(pdf_file) as doc:
         pdf_page_num = doc.page_count
         end_page_id = (
             end_page_id
@@ -124,7 +124,7 @@ def load_images_from_pdf(pdf_file, dpi=200, start_page_id=0, end_page_id=None) -
 
 def pdf_page_count(pdf_file) -> int:
     """Return the number of pages without rendering any of them."""
-    with fitz.open(pdf_file) as doc:
+    with pymupdf.open(pdf_file) as doc:
         return doc.page_count
 
 
@@ -138,7 +138,7 @@ def iter_pdf_pages(pdf_file, dpi=200, start_page_id=0, end_page_id=None):
 
     The generator keeps the PDF open until it is exhausted or closed.
     """
-    with fitz.open(pdf_file) as doc:
+    with pymupdf.open(pdf_file) as doc:
         last = doc.page_count - 1
         if end_page_id is None or end_page_id < 0 or end_page_id > last:
             end_page_id = last

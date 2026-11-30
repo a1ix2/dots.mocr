@@ -24,9 +24,8 @@ from dots_mocr.utils.consts import image_extensions, MIN_PIXELS, MAX_PIXELS
 from dots_mocr.utils.image_utils import get_image_by_fitz_doc, fetch_image, smart_resize
 from dots_mocr.utils.doc_utils import iter_pdf_pages, pdf_page_count
 from dots_mocr.utils.prompts import dict_promptmode_to_prompt
-from dots_mocr.utils.layout_utils import post_process_output, draw_layout_on_image, pre_process_bboxes, parse_scene_text_output, post_process_scene_text, draw_scene_text_on_image, format_scene_text_to_markdown
+from dots_mocr.utils.layout_utils import post_process_output, draw_layout_on_image, pre_process_bboxes, parse_scene_text_output, post_process_scene_text, draw_scene_text_on_image
 from dots_mocr.utils.svg_utils import extract_svg_from_response, svg_to_png, create_comparison_image
-from dots_mocr.utils.format_transformer import layoutjson2md
 
 
 def _sha256_file(path, chunk_size=1024 * 1024):
@@ -62,7 +61,6 @@ class DotsMOCRParser:
             describe_max_tokens=512,
             describe_num_thread=None,
             keep_raw_output=True,
-            aggregate=False,
             watermark_llm=False,
             watermark_model_name=None,
             watermark_max_tokens=512,
@@ -102,9 +100,8 @@ class DotsMOCRParser:
             self.describe_model_names = list(self.model_names)
         # Description requests are capped globally (not per page): one in flight per
         # description model by default, which matches the shipped router preset
-        # (desc-1/desc-2 at parallel=1).  Override with --describe_num_thread.
+        # (desc-1/desc-2 at parallel=1).  Override with --describe-num-threads.
         self.describe_num_thread = max(1, describe_num_thread or len(self.describe_model_names))
-        self.aggregate = aggregate
 
         self.use_hf = use_hf
         if self.use_hf:
@@ -119,7 +116,7 @@ class DotsMOCRParser:
         self._watermark_classifier = None
         if self.watermark_llm:
             if self.use_hf:
-                raise ValueError("--watermark-llm requires the server backend, not --use_hf")
+                raise ValueError("--watermark-llm requires the server backend, not --use-hf")
             self.watermark_model_name = (
                 watermark_model_name
                 or (self.describe_model_names[0] if self.describe_model_names else self.model_name)
@@ -282,44 +279,6 @@ class DotsMOCRParser:
         with ThreadPool(max(1, workers)) as pool:
             pool.map(_describe_one, work)
 
-    def aggregate_results(self, results, save_dir, filename):
-        """
-        Combines per-page JSON and Markdown outputs into single consolidated files.
-        Designed for LLM consumption: clean structure, page separators, consistent formatting.
-        """
-
-        sorted_results = sorted(results, key=lambda x: x.get("page_no", 0))
-
-        # 1. Aggregate JSON: [{"page_no": 0, "cells": [...]}, {"page_no": 1, "cells": [...]}, ...]
-        combined_json = []
-        for res in sorted_results:
-            json_path = res.get("cleaned_info_path") or res.get("layout_info_path")
-            if json_path and os.path.exists(json_path):
-                with open(json_path, 'r', encoding='utf-8') as f:
-                    cells = json.load(f)
-                combined_json.append({
-                    "page_no": res.get("page_no", 0),
-                    "cells": cells
-                })
-
-        combined_json_path = os.path.join(save_dir, f"{filename}_combined.json")
-        with open(combined_json_path, 'w', encoding='utf-8') as f:
-            json.dump(combined_json, f, ensure_ascii=False, indent=2)
-        print(f"Saved combined JSON to: {combined_json_path}")
-
-        # 2. Aggregate Markdown: Concatenates _cleaned.md files with clear page separators
-        combined_md_path = os.path.join(save_dir, f"{filename}_combined.md")
-        with open(combined_md_path, 'w', encoding='utf-8') as out_f:
-            for i, res in enumerate(sorted_results):
-                # Prefer the cleaned version, fallback to standard md if layout-only mode was used
-                md_path = res.get("md_content_cleaned_path") or res.get("md_content_path")
-                if md_path and os.path.exists(md_path):
-                    with open(md_path, 'r', encoding='utf-8') as in_f:
-                        content = in_f.read().strip()
-                        if content:
-                            out_f.write(f"{content}\n\n---\n\n")
-        print(f"Saved combined Markdown to: {combined_md_path}")
-
     # def post_process_results(self, response, prompt_mode, save_dir, save_name, origin_image, image, min_pixels, max_pixels)
     def _parse_single_image(
         self, 
@@ -397,16 +356,7 @@ class DotsMOCRParser:
                 result.update({
                     'layout_info_path': json_file_path,
                     'layout_image_path': image_layout_path,
-                })
-
-                md_file_path = os.path.join(save_dir, f"{save_name}.md")
-                with open(md_file_path, "w", encoding="utf-8") as md_file:
-                    md_file.write(cells)
-                result.update({
-                    'md_content_path': md_file_path
-                })
-                result.update({
-                    'filtered': True
+                    'filtered': True,
                 })
             else:
                 try:
@@ -445,21 +395,6 @@ class DotsMOCRParser:
                     'cleaned_info_path': cleaned_json_path,
                     'layout_image_path': image_layout_path,
                 })
-                if prompt_mode != "prompt_layout_only_en":  # no text md when detection only
-                    md_content = layoutjson2md(origin_image, cells, text_key='text', describe_images=self.describe_images)
-                    md_file_path = os.path.join(save_dir, f"{save_name}.md")
-                    with open(md_file_path, "w", encoding="utf-8") as md_file:
-                        md_file.write(md_content)
-                    md_cleaned_path = None
-                    if cleaned is not None:
-                        md_cleaned_content = layoutjson2md(origin_image, cleaned, text_key='text', describe_images=self.describe_images)
-                        md_cleaned_path = os.path.join(save_dir, f"{save_name}_cleaned.md")
-                        with open(md_cleaned_path, "w", encoding="utf-8") as md_file:
-                            md_file.write(md_cleaned_content)
-                    result.update({
-                        'md_content_path': md_file_path,
-                        'md_content_cleaned_path': md_cleaned_path,
-                    })
 
         elif prompt_mode in ['prompt_scene_spotting']:
             instances, failed = post_process_scene_text(response, origin_image, image, min_pixels, max_pixels)
@@ -476,16 +411,9 @@ class DotsMOCRParser:
             with open(json_file_path, 'w', encoding="utf-8") as f:
                 json.dump(instances if not failed else {"raw": response}, f, ensure_ascii=False, indent=2)
             
-            # 保存 Markdown
-            md_content = format_scene_text_to_markdown(instances) if not failed else response
-            md_file_path = os.path.join(save_dir, f"{save_name}.md")
-            with open(md_file_path, "w", encoding="utf-8") as f:
-                f.write(md_content)
-            
             result.update({
                 'layout_image_path': image_layout_path,
                 'layout_info_path': json_file_path,
-                'md_content_path': md_file_path,
                 'text_instances': instances if not failed else None,
                 'filtered': failed
             })
@@ -525,16 +453,9 @@ class DotsMOCRParser:
                     "svg": svg_content if has_svg else None,
                 }, f, ensure_ascii=False, indent=2)
 
-            # Markdown 直接放原始输出
-            md_file_path = os.path.join(save_dir, f"{save_name}.md")
-            md_content = f"# Generated SVG Code\n\n```xml\n{response}\n```"
-            with open(md_file_path, "w", encoding="utf-8") as f:
-                f.write(md_content)
-
             result.update({
                 'layout_info_path': json_file_path,
                 'layout_image_path': image_layout_path,
-                'md_content_path': md_file_path,
             })
         else:
             image_layout_path = os.path.join(save_dir, f"{save_name}.jpg")
@@ -547,36 +468,22 @@ class DotsMOCRParser:
                     "text": response,
                 }, f, ensure_ascii=False, indent=2)
 
-            md_content = response
-            md_file_path = os.path.join(save_dir, f"{save_name}.md")
-            with open(md_file_path, "w", encoding="utf-8") as md_file:
-                md_file.write(md_content)
             result.update({
                 'layout_info_path': json_file_path,
                 'layout_image_path': image_layout_path,
-                'md_content_path': md_file_path,
             })
 
         return result
     
-    def parse_image(self, input_path, filename, prompt_mode, save_dir, bbox=None, fitz_preprocess=False, custom_prompt=None, temperature=None):
-        origin_image = fetch_image(input_path)
-        result = self._parse_single_image(origin_image, prompt_mode, save_dir, filename, source="image", bbox=bbox, fitz_preprocess=fitz_preprocess, custom_prompt=custom_prompt, temperature=temperature)
-        result['file_path'] = input_path
-        return [result]
-        
-    def parse_pdf(self, input_path, filename, prompt_mode, save_dir):
-        print(f"loading pdf: {input_path}")
-        total_pages = pdf_page_count(input_path)
-        num_thread = 1 if self.use_hf else max(1, min(total_pages, self.num_thread))
-        print(f"Parsing PDF with {total_pages} pages using {num_thread} concurrent page requests...")
-
-        manifest_path = os.path.join(save_dir, "manifest.jsonl")
-        run_meta = {
-            "input": os.path.abspath(input_path),
+    def _run_meta(self, input_path, page_count, prompt_mode):
+        input_path = os.path.abspath(input_path)
+        ext = os.path.splitext(input_path)[1].lower()
+        return {
+            "input": input_path,
+            "input_type": "pdf" if ext == ".pdf" else "image",
             "input_size": os.path.getsize(input_path),
             "input_sha256": _sha256_file(input_path),
-            "page_count": total_pages,
+            "page_count": page_count,
             "dpi": self.dpi,
             "prompt_mode": prompt_mode,
             "model_names": list(self.model_names),
@@ -593,7 +500,68 @@ class DotsMOCRParser:
             ),
             "watermark_batch_size": self.watermark_batch_size if self.watermark_llm else None,
         }
-        manifest = ManifestWriter(manifest_path, run_meta)
+
+    def parse_image(self, input_path, filename, prompt_mode, save_dir, bbox=None, fitz_preprocess=False, custom_prompt=None, temperature=None):
+        os.makedirs(save_dir, exist_ok=True)
+        manifest_path = os.path.join(save_dir, "manifest.jsonl")
+        manifest = ManifestWriter(
+            manifest_path,
+            self._run_meta(input_path, 1, prompt_mode),
+        )
+        started = time.perf_counter()
+        try:
+            origin_image = fetch_image(input_path)
+            result = self._parse_single_image(
+                origin_image, prompt_mode, save_dir, filename, source="image",
+                bbox=bbox, fitz_preprocess=fitz_preprocess,
+                custom_prompt=custom_prompt, temperature=temperature,
+            )
+            result['file_path'] = input_path
+            status = "degraded" if result.get("filtered") else "ok"
+            manifest.page({
+                "page_no": 0,
+                "status": status,
+                "model": self.model_name,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                "input_width": result.get("input_width"),
+                "input_height": result.get("input_height"),
+                "filtered": bool(result.get("filtered")),
+                "artifacts": {
+                    "json": result.get("layout_info_path"),
+                    "cleaned_json": result.get("cleaned_info_path"),
+                    "raw": result.get("raw_output_path"),
+                    "jpg": result.get("layout_image_path"),
+                },
+                "watermark_stats": result.get("watermark_stats"),
+                "watermark_llm": result.get("watermark_llm"),
+            })
+            manifest.close(status="complete")
+            return [result]
+        except Exception as e:
+            manifest.page({
+                "page_no": 0,
+                "status": "error",
+                "model": self.model_name,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                "error": {"type": type(e).__name__, "message": str(e)[:2000]},
+            })
+            manifest.close(
+                status="failed",
+                error={"type": type(e).__name__, "message": str(e)[:2000]},
+            )
+            raise
+
+    def parse_pdf(self, input_path, filename, prompt_mode, save_dir):
+        print(f"loading pdf: {input_path}")
+        total_pages = pdf_page_count(input_path)
+        num_thread = 1 if self.use_hf else max(1, min(total_pages, self.num_thread))
+        print(f"Parsing PDF with {total_pages} pages using {num_thread} concurrent page requests...")
+
+        manifest_path = os.path.join(save_dir, "manifest.jsonl")
+        manifest = ManifestWriter(
+            manifest_path,
+            self._run_meta(input_path, total_pages, prompt_mode),
+        )
         results = []
         counts = {"ok": 0, "degraded": 0, "error": 0}
         failed_pages = []
@@ -633,8 +601,6 @@ class DotsMOCRParser:
                         "cleaned_json": result.get("cleaned_info_path"),
                         "raw": result.get("raw_output_path"),
                         "jpg": result.get("layout_image_path"),
-                        "md": result.get("md_content_path"),
-                        "md_cleaned": result.get("md_content_cleaned_path"),
                     },
                     "watermark_stats": result.get("watermark_stats"),
                     "watermark_llm": result.get("watermark_llm"),
@@ -738,10 +704,6 @@ class DotsMOCRParser:
         else:
             raise ValueError(f"file extension {file_ext} not supported, supported extensions are {image_extensions} and pdf")
         
-        # Aggregate if requested (only makes sense for multi-page PDFs)
-        if self.aggregate and file_ext == '.pdf':
-            self.aggregate_results(results, save_dir, filename)
-
         print(f"Parsing finished, results saving to {save_dir}")
         return results
 
@@ -787,11 +749,11 @@ def main():
         help=""
     )
     parser.add_argument(
-        "--model_name", type=str, default="model",
+        "--model-name", type=str, default="model",
         help=""
     )
     parser.add_argument(
-        "--model_names", type=str, default=None,
+        "--model-names", type=str, default=None,
         help="Comma-separated model names to round-robin pages across (llama-server router mode)."
     )
     parser.add_argument(
@@ -799,7 +761,7 @@ def main():
         help=""
     )
     parser.add_argument(
-        "--top_p", type=float, default=1.0,
+        "--top-p", type=float, default=1.0,
         help=""
     )
     parser.add_argument(
@@ -807,19 +769,19 @@ def main():
         help=""
     )
     parser.add_argument(
-        "--max_completion_tokens", type=int, default=16384,
+        "--max-completion-tokens", type=int, default=16384,
         help=""
     )
     parser.add_argument(
-        "--num_thread", type=int, default=8,
+        "--num-threads", type=int, default=8,
         help="Concurrent page requests (client side). Set this to the total number of "
              "server slots, i.e. the sum of -np across the models/servers you round-robin "
              "over (8 for 2 servers x np=4). This is not a CPU thread count."
     )
     parser.add_argument(
-        "--describe_num_thread", type=int, default=None,
+        "--describe-num-threads", type=int, default=None,
         help="Concurrent image-description requests. Default: one per "
-             "--describe_model_names entry (2 for desc-1,desc-2 at np=1)."
+             "--describe-model-names entry (2 for desc-1,desc-2 at np=1)."
     )
     parser.add_argument(
         "--no-raw-output", dest="keep_raw_output", action="store_false",
@@ -827,35 +789,36 @@ def main():
         help="Do not save the raw model response for each page (default: save it)."
     )
     parser.add_argument(
-        "--no_fitz_preprocess", action='store_true',
-        help="False will use tikz dpi upsample pipeline, good for images which has been render with low dpi, but maybe result in higher computational costs"
+        "--no-fitz-preprocess", action='store_true',
+        help="Disable the PyMuPDF DPI-upsample pass for image inputs."
     )
     parser.add_argument(
-        "--min_pixels", type=int, default=None,
+        "--min-pixels", type=int, default=None,
         help=""
     )
     parser.add_argument(
-        "--max_pixels", type=int, default=None,
+        "--max-pixels", type=int, default=None,
         help=""
     )
     parser.add_argument(
-        "--use_hf", type=bool, default=False,
-        help=""
+        "--use-hf", action='store_true', default=False,
+        help="Use the Transformers backend instead of the OpenAI-compatible server."
     )
     parser.add_argument(
-        "--custom_prompt", type=str, default=None,
+        "--custom-prompt", type=str, default=None,
         help="Custom prompt for free QA mode"
     )
     parser.add_argument(
-        "--describe-image", action='store_true', default=False,
-        help="Generate text descriptions for images/figures instead of embedding base64 PNGs in markdown."
+        "--describe-images", action='store_true', default=False,
+        help="Generate text descriptions for picture cells instead of leaving them "
+             "as images for the renderer."
     )
     parser.add_argument(
-        "--describe_model_names", type=str, default=None,
-        help="Comma-separated model names for image descriptions (router mode); defaults to --model_names."
+        "--describe-model-names", type=str, default=None,
+        help="Comma-separated model names for image descriptions (router mode); defaults to --model-names."
     )
     parser.add_argument(
-        "--describe_max_tokens", type=int, default=512,
+        "--describe-max-tokens", type=int, default=512,
         help="Max tokens for each image description (default: 512)."
     )
     parser.add_argument(
@@ -865,21 +828,17 @@ def main():
              "where a strong publisher marker remains). Off by default."
     )
     parser.add_argument(
-        "--watermark_model_name", type=str, default=None,
-        help="Model for --watermark-llm (default: the first --describe_model_names "
-             "entry, else the first --model_names entry)."
+        "--watermark-model-name", type=str, default=None,
+        help="Model for --watermark-llm (default: the first --describe-model-names "
+             "entry, else the first --model-names entry)."
     )
     parser.add_argument(
-        "--watermark_max_tokens", type=int, default=512,
+        "--watermark-max-tokens", type=int, default=512,
         help="Max tokens for one watermark-adjudication request (default: 512)."
     )
     parser.add_argument(
-        "--watermark_batch_size", type=int, default=8,
+        "--watermark-batch-size", type=int, default=8,
         help="Cells per watermark-adjudication request (default: 8)."
-    )
-    parser.add_argument(
-        "--aggregate", action='store_true', default=False,
-        help="Aggregate all pages into a single JSON and Markdown file (LLM-ready)."
     )
     args = parser.parse_args()
 
@@ -892,18 +851,17 @@ def main():
         temperature=args.temperature,
         top_p=args.top_p,
         max_completion_tokens=args.max_completion_tokens,
-        num_thread=args.num_thread,
+        num_thread=args.num_threads,
         dpi=args.dpi,
         output_dir=args.output, 
         min_pixels=args.min_pixels,
         max_pixels=args.max_pixels,
         use_hf=args.use_hf,
-        describe_images=args.describe_image,
+        describe_images=args.describe_images,
         describe_model_names=args.describe_model_names,
         describe_max_tokens=args.describe_max_tokens,
-        describe_num_thread=args.describe_num_thread,
+        describe_num_thread=args.describe_num_threads,
         keep_raw_output=args.keep_raw_output,
-        aggregate=args.aggregate,
         watermark_llm=args.watermark_llm,
         watermark_model_name=args.watermark_model_name,
         watermark_max_tokens=args.watermark_max_tokens,
@@ -912,7 +870,7 @@ def main():
 
     fitz_preprocess = not args.no_fitz_preprocess
     if fitz_preprocess:
-        print(f"Using fitz preprocess for image input, check the change of the image pixels")
+        print("Using PyMuPDF preprocess for image input, check the change of the image pixels")
     result = dots_mocr_parser.parse_file(
         args.input_path, 
         prompt_mode=args.prompt,

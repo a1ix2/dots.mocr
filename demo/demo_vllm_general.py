@@ -10,8 +10,8 @@ from dots_mocr.model.inference import inference_with_vllm
 parser = argparse.ArgumentParser()
 parser.add_argument("--ip", type=str, default="localhost")
 parser.add_argument("--port", type=str, default="8000")
-parser.add_argument("--model_name", type=str, default="rednote-hilab/dots.mocr")
-parser.add_argument("--custom_prompt", type=str, default="Please describe the content of this image.")
+parser.add_argument("--model-name", type=str, default="rednote-hilab/dots.mocr")
+parser.add_argument("--custom-prompt", type=str, default="Please describe the content of this image.")
 
 args = parser.parse_args()
 

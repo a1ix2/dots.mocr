@@ -9,9 +9,8 @@ This is a pure reader.  It never calls a model:
     page_N.raw.txt  -> exact model output (fallback and debugging)
 
 It writes per-page Markdown and combined Markdown/JSON into the selected
-output directory.  The parser still writes its own Markdown for compatibility
-in this branch; once this renderer is the sole view path, those writes will be
-removed.
+output directory.  The parser writes only structured artifacts (JSON, raw text,
+and the layout JPG); all Markdown comes from this renderer.
 
 The combined JSON is mode-aware:
 
@@ -22,6 +21,7 @@ The combined JSON is mode-aware:
 
 Usage:
     python -m dots_mocr.render <doc_dir> [--output-dir DIR] [--pages 0,3-5]
+        [--picture-images embed|link]
 
 Page numbers are the zero-based `page_no` values recorded in the manifest.
 """
@@ -34,8 +34,10 @@ import os
 import sys
 import uuid
 
-import fitz
+import pymupdf
+from PIL import Image
 
+from dots_mocr.utils.consts import image_extensions
 from dots_mocr.utils.doc_utils import fitz_doc_to_image
 from dots_mocr.utils.format_transformer import layoutjson2md
 from dots_mocr.utils.layout_utils import format_scene_text_to_markdown
@@ -135,7 +137,12 @@ def _document_stem(run: dict, doc_dir: str) -> str:
     return os.path.basename(os.path.normpath(doc_dir))
 
 
-def render_document(doc_dir: str, output_dir: str | None = None, pages=None):
+def render_document(
+    doc_dir: str,
+    output_dir: str | None = None,
+    pages=None,
+    picture_images: str = "embed",
+):
     """Render views for the latest run.  Returns a small summary dict."""
     doc_dir = os.path.abspath(doc_dir)
     output_dir = os.path.abspath(output_dir or doc_dir)
@@ -149,14 +156,25 @@ def render_document(doc_dir: str, output_dir: str | None = None, pages=None):
     describe_images = bool(run.get("describe_images", False))
     stem = _document_stem(run, doc_dir)
     input_path = run.get("input")
+    input_ext = os.path.splitext(input_path or "")[1].lower()
+    is_image_run = run.get("input_type") == "image" or (
+        not run.get("input_type") and input_ext in image_extensions
+    )
 
     doc = None
+    source_image = None
     if prompt_mode in LAYOUT_MODES:
         if not input_path or not os.path.exists(input_path):
             raise SystemExit(
-                f"layout rendering needs the source PDF, not found: {input_path!r}"
+                f"layout rendering needs the source document, not found: {input_path!r}"
             )
-        doc = fitz.open(input_path)
+        if is_image_run:
+            try:
+                source_image = Image.open(input_path)
+            except OSError as exc:
+                raise SystemExit(f"cannot open source image {input_path!r}: {exc}")
+        else:
+            doc = pymupdf.open(input_path)
 
     rendered = []
     skipped = []
@@ -179,7 +197,13 @@ def render_document(doc_dir: str, output_dir: str | None = None, pages=None):
                 skipped.append((page_no, "layout-only mode has no markdown"))
                 continue
 
-            base = os.path.join(output_dir, f"{stem}_page_{page_no}")
+            if is_image_run:
+                if page_no != 0:
+                    skipped.append((page_no, "single-image run has only page 0"))
+                    continue
+                base = os.path.join(output_dir, stem)
+            else:
+                base = os.path.join(output_dir, f"{stem}_page_{page_no}")
             try:
                 data = _read_json(json_path)
             except (OSError, json.JSONDecodeError) as exc:
@@ -190,10 +214,13 @@ def render_document(doc_dir: str, output_dir: str | None = None, pages=None):
                 if not isinstance(data, list):
                     skipped.append((page_no, "structured JSON is not a cell list"))
                     continue
-                if doc is None:
-                    skipped.append((page_no, "no source PDF"))
+                if is_image_run:
+                    origin_image = source_image
+                elif doc is not None:
+                    origin_image = fitz_doc_to_image(doc[page_no], target_dpi=dpi)
+                else:
+                    skipped.append((page_no, "no source document"))
                     continue
-                origin_image = fitz_doc_to_image(doc[page_no], target_dpi=dpi)
                 if origin_image is None:
                     skipped.append((page_no, "source page could not be rendered"))
                     continue
@@ -211,12 +238,20 @@ def render_document(doc_dir: str, output_dir: str | None = None, pages=None):
                     marked, _ = mark_watermarks(data, width, height)
                     cleaned_data = cleaned_cells(marked)
 
+                picture_prefix = os.path.basename(base)
                 md = layoutjson2md(
-                    origin_image, data, text_key="text", describe_images=describe_images
+                    origin_image, data, text_key="text",
+                    describe_images=describe_images,
+                    picture_images=picture_images,
+                    picture_image_dir=output_dir,
+                    picture_image_prefix=picture_prefix,
                 )
                 md_cleaned = layoutjson2md(
                     origin_image, cleaned_data, text_key="text",
                     describe_images=describe_images,
+                    picture_images=picture_images,
+                    picture_image_dir=output_dir,
+                    picture_image_prefix=picture_prefix,
                 )
                 _write_text(base + ".md", md)
                 _write_text(base + "_cleaned.md", md_cleaned)
@@ -268,6 +303,8 @@ def render_document(doc_dir: str, output_dir: str | None = None, pages=None):
     finally:
         if doc is not None:
             doc.close()
+        if source_image is not None:
+            source_image.close()
 
     # Combined views over the pages actually rendered.
     combined_md_path = None
@@ -297,6 +334,7 @@ def render_document(doc_dir: str, output_dir: str | None = None, pages=None):
         "complete": complete,
         "prompt_mode": prompt_mode,
         "output_dir": output_dir,
+        "picture_images": picture_images,
         "rendered": rendered,
         "skipped": skipped,
         "combined_md": combined_md_path,
@@ -313,10 +351,16 @@ def main(argv=None) -> int:
                         help="Where to write views (default: the document directory).")
     parser.add_argument("--pages", default=None,
                         help="Zero-based page numbers/ranges to render, e.g. 0,3-5 (default: all).")
+    parser.add_argument("--picture-images", choices=("embed", "link"), default="embed",
+                        help="For Picture cells without a description, embed a JPEG data "
+                             "URI or save a JPEG crop and link it (default: embed).")
     args = parser.parse_args(argv)
 
     selected = parse_page_selection(args.pages) if args.pages else None
-    summary = render_document(args.doc_dir, args.output_dir, selected)
+    summary = render_document(
+        args.doc_dir, args.output_dir, selected,
+        picture_images=args.picture_images,
+    )
 
     if not summary["complete"]:
         print("warning: latest run has no run_end; rendering the recorded pages",

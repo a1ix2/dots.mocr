@@ -2,9 +2,13 @@ import os
 import sys
 import json
 import re
+import uuid
 
 from PIL import Image
 from dots_mocr.utils.image_utils import PILimage_to_base64
+
+
+PICTURE_JPEG_QUALITY = 90
 
 
 def has_latex_markdown(text: str) -> bool:
@@ -142,30 +146,62 @@ def clean_text(text: str) -> str:
     return text
 
 
-def layoutjson2md(image: Image.Image, cells: list, text_key: str = 'text', no_page_hf: bool = False, describe_images: bool = False) -> str:
+def _save_picture_jpeg(image_crop, path: str) -> None:
+    """Write a picture crop as JPEG, atomically, next to the Markdown."""
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    tmp = f"{path}.tmp.{uuid.uuid4().hex}"
+    image_crop.convert("RGB").save(tmp, format="JPEG", quality=PICTURE_JPEG_QUALITY)
+    os.replace(tmp, path)
+
+
+def layoutjson2md(
+    image: Image.Image,
+    cells: list,
+    text_key: str = 'text',
+    no_page_hf: bool = False,
+    describe_images: bool = False,
+    picture_images: str = 'embed',
+    picture_image_dir: str | None = None,
+    picture_image_prefix: str = 'picture',
+) -> str:
     """
     Converts a layout JSON format to Markdown.
-    
+
     In the layout JSON, formulas are LaTeX, tables are HTML, and text is Markdown.
-    
+
     Args:
         image: A PIL Image object.
         cells: A list of dictionaries, each representing a layout cell.
         text_key: The key for the text field in the cell dictionary.
-        no_page_header_footer: If True, skips page headers and footers.
-        
+        no_page_hf: If True, skips page headers and footers.
+        describe_images: If True, emit the cell text (a description) instead of
+            an image for Picture cells.
+        picture_images: For Picture cells without a description, either
+            ``"embed"`` (a JPEG data URI) or ``"link"`` (a saved JPEG file).
+        picture_image_dir: Directory for saved JPEG crops when ``picture_images``
+            is ``"link"``.
+        picture_image_prefix: Filename prefix for saved JPEG crops.
+
     Returns:
         str: The text in Markdown format.
     """
-    text_items = []
+    if picture_images not in {"embed", "link"}:
+        raise ValueError("picture_images must be 'embed' or 'link'")
+    if picture_images == "link" and not picture_image_dir:
+        raise ValueError("picture_image_dir is required when picture_images='link'")
 
-    for i, cell in enumerate(cells):
+    text_items = []
+    picture_index = 0
+
+    for cell in cells:
         x1, y1, x2, y2 = [int(coord) for coord in cell['bbox']]
         text = cell.get(text_key) or ""
 
         if no_page_hf and cell['category'] in ['Page-header', 'Page-footer']:
             continue
-        
+
         if cell['category'] == 'Picture':
             if describe_images:
                 desc = cell.get(text_key, "[Image]").strip()
@@ -175,14 +211,26 @@ def layoutjson2md(image: Image.Image, cells: list, text_key: str = 'text', no_pa
                 else:
                     text_items.append("\n> *[unclear image or figure]*: [No description]")
             else:
-                # Original behavior: embed base64 image
                 image_crop = image.crop((x1, y1, x2, y2))
-                image_base64 = PILimage_to_base64(image_crop)
-                text_items.append(f"![]({image_base64})")
+                if picture_images == "link":
+                    filename = f"{picture_image_prefix}_picture_{picture_index}.jpg"
+                    _save_picture_jpeg(
+                        image_crop,
+                        os.path.join(picture_image_dir, filename),
+                    )
+                    text_items.append(f"![]({filename})")
+                else:
+                    image_base64 = PILimage_to_base64(
+                        image_crop.convert("RGB"),
+                        format="JPEG",
+                        quality=PICTURE_JPEG_QUALITY,
+                    )
+                    text_items.append(f"![]({image_base64})")
+                picture_index += 1
 
         elif cell['category'] == 'Formula':
             text_items.append(get_formula_in_markdown(text))
-        else:            
+        else:
             text = clean_text(text)
             text_items.append(f"{text}")
 

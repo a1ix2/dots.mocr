@@ -1,7 +1,7 @@
 from PIL import Image
 from typing import Dict, List
 
-import fitz
+import pymupdf
 from io import BytesIO
 import json
 import re
@@ -48,18 +48,18 @@ def draw_layout_on_image(image, cells, resized_height=None, resized_width=None, 
     original_width, original_height = image.size
         
     # Create a new PDF document
-    doc = fitz.open()
+    doc = pymupdf.open()
     
     # Get image information
     img_bytes = BytesIO()
     image.save(img_bytes, format='PNG')
-    # pix = fitz.Pixmap(image_path)
-    pix = fitz.Pixmap(img_bytes)
+    # pix = pymupdf.Pixmap(image_path)
+    pix = pymupdf.Pixmap(img_bytes)
     
     # Create a page
     page = doc.new_page(width=pix.width, height=pix.height)
     page.insert_image(
-        fitz.Rect(0, 0, pix.width, pix.height), 
+        pymupdf.Rect(0, 0, pix.width, pix.height),
         # filename=image_path
         pixmap=pix
         )
@@ -81,7 +81,7 @@ def draw_layout_on_image(image, cells, resized_height=None, resized_width=None, 
         color = [col/255 for col in color[:3]]
 
         x0, y0, x1, y1 = top_left[0], top_left[1], down_right[0], down_right[1]
-        rect_coords = fitz.Rect(x0, y0, x1, y1)
+        rect_coords = pymupdf.Rect(x0, y0, x1, y1)
         if draw_bbox:
             if fill_bbox:
                 page.draw_rect(
@@ -107,7 +107,7 @@ def draw_layout_on_image(image, cells, resized_height=None, resized_width=None, 
         )  # Insert the index in the top left corner of the rectangle
 
     # Convert to a Pixmap (maintaining original dimensions)
-    mat = fitz.Matrix(1.0, 1.0)
+    mat = pymupdf.Matrix(1.0, 1.0)
     pix = page.get_pixmap(matrix=mat)
 
     return Image.frombytes("RGB", [pix.width, pix.height], pix.samples)

@@ -201,10 +201,10 @@ cat <<EOF
 
 Client:
   python -m dots_mocr.parser --ip <host-address> --port $PORT \\
-    --model_names dots.mocr-1,dots.mocr-2 \\
-    --describe_model_names desc-1,desc-2 \\
-    --num_thread 8 --describe_num_thread 2 \\
-    --describe-image --aggregate paper.pdf
+    --model-names dots.mocr-1,dots.mocr-2 \\
+    --describe-model-names desc-1,desc-2 \\
+    --num-threads 8 --describe-num-threads 2 \\
+    --describe-images paper.pdf
 
 Stop:
   $0 --host $HOST --stop

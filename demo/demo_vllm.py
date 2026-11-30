@@ -10,9 +10,9 @@ from dots_mocr.model.inference import inference_with_vllm
 parser = argparse.ArgumentParser()
 parser.add_argument("--ip", type=str, default="localhost")
 parser.add_argument("--port", type=str, default="8000")
-parser.add_argument("--model_name", type=str, default="rednote-hilab/dots.mocr")
-parser.add_argument("--image_path", type=str, default="demo/demo_image1.jpg")
-parser.add_argument("--prompt_mode", type=str, default="prompt_layout_all_en",help=(
+parser.add_argument("--model-name", type=str, default="rednote-hilab/dots.mocr")
+parser.add_argument("--image-path", type=str, default="demo/demo_image1.jpg")
+parser.add_argument("--prompt-mode", type=str, default="prompt_layout_all_en",help=(
         "Choose a task prompt: "
         "prompt_layout_all_en=full document layout+OCR to JSON/MD; "
         "prompt_layout_only_en=layout detection only; "

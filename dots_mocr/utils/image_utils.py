@@ -6,7 +6,7 @@ import os
 from dots_mocr.utils.consts import IMAGE_FACTOR, MIN_PIXELS, MAX_PIXELS
 from dots_mocr.utils.doc_utils import fitz_doc_to_image
 from io import BytesIO
-import fitz
+import pymupdf
 import requests
 import copy
 
@@ -64,9 +64,9 @@ def smart_resize(
 
 
 
-def PILimage_to_base64(image, format='PNG'):
+def PILimage_to_base64(image, format='PNG', **save_kwargs):
     buffered = BytesIO()
-    image.save(buffered, format=format)
+    image.save(buffered, format=format, **save_kwargs)
     base64_str = base64.b64encode(buffered.getvalue()).decode('utf-8')
     return f"data:image/{format.lower()};base64,{base64_str}"
 
@@ -168,7 +168,7 @@ def get_input_dimensions(
 
 
 def get_image_by_fitz_doc(image, target_dpi=200):
-    # get image through fitz, to get target dpi image, mainly for higher image
+    # get image through PyMuPDF, to get target dpi image, mainly for higher image
     if not isinstance(image, Image.Image):
         assert isinstance(image, str)
         _, file_ext = os.path.splitext(image)
@@ -188,8 +188,8 @@ def get_image_by_fitz_doc(image, target_dpi=200):
         image.save(data_bytes, format='PNG')
 
     origin_dpi = image.info.get('dpi', None)
-    pdf_bytes = fitz.open(stream=data_bytes).convert_to_pdf()
-    doc = fitz.open('pdf', pdf_bytes)
+    pdf_bytes = pymupdf.open(stream=data_bytes).convert_to_pdf()
+    doc = pymupdf.open('pdf', pdf_bytes)
     page = doc[0]
     image_fitz = fitz_doc_to_image(page, target_dpi=target_dpi, origin_dpi=origin_dpi)
 
