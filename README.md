@@ -736,6 +736,8 @@ For a single image, the parser writes `<stem>.json`, `<stem>_cleaned.json`,
     watermark text.  Use `_cleaned.md` for summaries and retrieval.
 7.  **Combined views** (`<stem>_combined.md` and `<stem>_combined.json`): always
     written by the renderer; they use the cleaned cells, not the audit view.
+    Entries carry a `status`, and a failed page gets a numbered placeholder
+    instead of silently disappearing from the combined document.
 
 </details>
 
@@ -800,6 +802,40 @@ as JPEG data URIs by default.  With `--picture-images link`, each crop is saved
 as `<page-stem>_picture_N.jpg` next to the Markdown and linked relatively.  If the run
 was parsed with `--describe-images`, the descriptions are used instead of
 images.
+
+### Retrying failed pages
+
+The parser retries a filtered/degenerated page by default: `--attempts` controls
+the total attempts (default 2), and each attempt uses the next seed.  Failed
+attempts are archived under `retries/<page-stem>/attempt_N/`.  The base seed is
+recorded in the manifest; pass `--seed` to reproduce a run.
+
+For a completed run, retry only the failed pages with:
+
+```bash
+python3 -m dots_mocr.retry output/<stem>
+```
+
+By default it selects every page whose status is not `ok`, re-renders those
+pages, and then renders the views.  Explicit selection and overrides:
+
+```bash
+python3 -m dots_mocr.retry output/<stem> --pages 106,572 --attempts 3
+python3 -m dots_mocr.retry output/<stem> --ip 100.94.62.19 --port 8900
+python3 -m dots_mocr.retry output/<stem> --no-render
+python3 -m dots_mocr.retry output/<stem> --dry-run
+```
+
+The retry appends a new **complete run** to the manifest: unchanged page records
+are copied forward and only the selected pages are replaced (`retry_of`,
+`retry_attempt`, and `retried_pages` record the revision).  This keeps the
+renderer's latest-run-is-the-whole-document invariant.  Old failed artifacts are
+preserved under `retries/`.  The command exits nonzero if any selected page is
+still degraded/error.
+
+When a page remains failed, the renderer writes a page-numbered placeholder
+into the combined Markdown and a `status`/`error` entry into the combined JSON,
+so a gap in a long book is visible and searchable.
 
 
 ## 4. Demo
