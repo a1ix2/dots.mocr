@@ -14,10 +14,13 @@ and the layout JPG); all Markdown comes from this renderer.
 
 The combined JSON is mode-aware:
 
-    layout modes   [{"page_no": N, "cells": [...]}, ...]
-    scene spotting [{"page_no": N, "text_instances": [...]}, ...]
-    SVG            [{"page_no": N, "svg": "..."}, ...]
-    text modes     [{"page_no": N, "text": "..."}, ...]
+    layout modes   [{"page_no": N, "status": "ok", "cells": [...]}, ...]
+    scene spotting [{"page_no": N, "status": "ok", "text_instances": [...]}, ...]
+    SVG            [{"page_no": N, "status": "ok", "svg": "..."}, ...]
+    text modes     [{"page_no": N, "status": "ok", "text": "..."}, ...]
+    failed pages   [{"page_no": N, "status": "degraded", "error": ...}, ...]
+
+Failed pages get a numbered placeholder in the combined Markdown.
 
 Usage:
     python -m dots_mocr.render <doc_dir> [--output-dir DIR] [--pages 0,3-5]
@@ -37,6 +40,7 @@ import uuid
 import pymupdf
 from PIL import Image
 
+from dots_mocr.manifest import load_latest_run
 from dots_mocr.utils.consts import image_extensions
 from dots_mocr.utils.doc_utils import fitz_doc_to_image
 from dots_mocr.utils.format_transformer import layoutjson2md
@@ -52,41 +56,6 @@ LAYOUT_MODES = {
 LAYOUT_ONLY_MODE = "prompt_layout_only_en"
 SCENE_MODE = "prompt_scene_spotting"
 SVG_MODE = "prompt_image_to_svg"
-
-
-def load_latest_run(doc_dir: str):
-    """Return (run, pages, complete, manifest_path) for the last run in doc_dir."""
-    manifest_path = os.path.join(doc_dir, "manifest.jsonl")
-    if not os.path.isfile(manifest_path):
-        raise SystemExit(f"{manifest_path}: not found")
-
-    records = []
-    with open(manifest_path, "r", encoding="utf-8") as fh:
-        for line_no, line in enumerate(fh, 1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                records.append(json.loads(line))
-            except json.JSONDecodeError as exc:
-                raise SystemExit(f"{manifest_path}:{line_no}: malformed record: {exc}")
-
-    run_positions = [i for i, rec in enumerate(records) if rec.get("type") == "run"]
-    if not run_positions:
-        raise SystemExit(f"{manifest_path}: no run header found")
-
-    run = records[run_positions[-1]]
-    pages = {}
-    complete = False
-    for rec in records[run_positions[-1] + 1:]:
-        if rec.get("type") == "run":
-            break
-        if rec.get("type") == "page" and "page_no" in rec:
-            pages[rec["page_no"]] = rec
-        elif rec.get("type") == "run_end" and rec.get("run_id") == run.get("run_id"):
-            complete = True
-
-    return run, [pages[k] for k in sorted(pages)], complete, manifest_path
 
 
 def parse_page_selection(spec: str):
@@ -127,6 +96,14 @@ def _write_text(path: str, text: str) -> None:
 
 def _write_json(path: str, value) -> None:
     _write_text(path, json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def _placeholder(page_no: int, status: str, message: str | None) -> str:
+    detail = f" ({message})" if message else ""
+    return (
+        f"> **Page {page_no}: {status or 'unknown'}{detail}.**\n>\n"
+        "> No Markdown was produced; raw output is preserved."
+    )
 
 
 def _document_stem(run: dict, doc_dir: str) -> str:
@@ -178,6 +155,8 @@ def render_document(
 
     rendered = []
     skipped = []
+    page_items = []
+    failed = []
     try:
         for rec in page_records:
             page_no = rec["page_no"]
@@ -187,16 +166,6 @@ def render_document(
             cleaned_json_path = artifacts.get("cleaned_json")
             raw_path = artifacts.get("raw")
 
-            if status != "ok":
-                skipped.append((page_no, status or "unknown"))
-                continue
-            if not json_path or not os.path.exists(json_path):
-                skipped.append((page_no, "missing structured JSON"))
-                continue
-            if prompt_mode == LAYOUT_ONLY_MODE:
-                skipped.append((page_no, "layout-only mode has no markdown"))
-                continue
-
             if is_image_run:
                 if page_no != 0:
                     skipped.append((page_no, "single-image run has only page 0"))
@@ -204,10 +173,58 @@ def render_document(
                 base = os.path.join(output_dir, stem)
             else:
                 base = os.path.join(output_dir, f"{stem}_page_{page_no}")
+
+            if status != "ok":
+                message = None
+                error = rec.get("error")
+                if isinstance(error, dict):
+                    message = error.get("message")
+                elif error:
+                    message = str(error)
+                placeholder = _placeholder(page_no, status, message)
+                _write_text(base + ".md", placeholder)
+                page_items.append({
+                    "page_no": page_no,
+                    "status": status or "unknown",
+                    "md": base + ".md",
+                    "content": None,
+                    "placeholder": placeholder,
+                    "error": message,
+                })
+                failed.append((page_no, status or "unknown", message))
+                continue
+            if not json_path or not os.path.exists(json_path):
+                placeholder = _placeholder(page_no, "missing-json", "structured JSON is missing")
+                _write_text(base + ".md", placeholder)
+                page_items.append({
+                    "page_no": page_no,
+                    "status": "missing-json",
+                    "md": base + ".md",
+                    "content": None,
+                    "placeholder": placeholder,
+                    "error": "structured JSON is missing",
+                })
+                failed.append((page_no, "missing-json", "structured JSON is missing"))
+                continue
+            if prompt_mode == LAYOUT_ONLY_MODE:
+                skipped.append((page_no, "layout-only mode has no markdown"))
+                continue
+
             try:
                 data = _read_json(json_path)
             except (OSError, json.JSONDecodeError) as exc:
-                skipped.append((page_no, f"unreadable structured JSON: {exc}"))
+                message = f"unreadable structured JSON: {exc}"
+                placeholder = _placeholder(page_no, "unreadable-json", message)
+                _write_text(base + ".md", placeholder)
+                page_items.append({
+                    "page_no": page_no,
+                    "status": "unreadable-json",
+                    "md": base + ".md",
+                    "content": None,
+                    "placeholder": placeholder,
+                    "error": message,
+                })
+                failed.append((page_no, "unreadable-json", message))
                 continue
 
             if prompt_mode in LAYOUT_MODES:
@@ -255,12 +272,15 @@ def render_document(
                 )
                 _write_text(base + ".md", md)
                 _write_text(base + "_cleaned.md", md_cleaned)
-                rendered.append({
+                item = {
                     "page_no": page_no,
+                    "status": "ok",
                     "md": base + ".md",
                     "md_cleaned": base + "_cleaned.md",
                     "content": {"cells": cleaned_data},
-                })
+                }
+                rendered.append(item)
+                page_items.append(item)
 
             elif prompt_mode == SCENE_MODE:
                 if not isinstance(data, list):
@@ -268,11 +288,14 @@ def render_document(
                     continue
                 md = format_scene_text_to_markdown(data)
                 _write_text(base + ".md", md)
-                rendered.append({
+                item = {
                     "page_no": page_no,
+                    "status": "ok",
                     "md": base + ".md",
                     "content": {"text_instances": data},
-                })
+                }
+                rendered.append(item)
+                page_items.append(item)
 
             elif prompt_mode == SVG_MODE:
                 svg = data.get("svg") if isinstance(data, dict) else None
@@ -281,11 +304,14 @@ def render_document(
                 else:
                     md = _read_text(raw_path)
                 _write_text(base + ".md", md)
-                rendered.append({
+                item = {
                     "page_no": page_no,
+                    "status": "ok",
                     "md": base + ".md",
                     "content": {"svg": svg},
-                })
+                }
+                rendered.append(item)
+                page_items.append(item)
 
             else:
                 if isinstance(data, dict):
@@ -295,36 +321,53 @@ def render_document(
                 if text is None:
                     text = _read_text(raw_path)
                 _write_text(base + ".md", text or "")
-                rendered.append({
+                item = {
                     "page_no": page_no,
+                    "status": "ok",
                     "md": base + ".md",
                     "content": {"text": text or ""},
-                })
+                }
+                rendered.append(item)
+                page_items.append(item)
     finally:
         if doc is not None:
             doc.close()
         if source_image is not None:
             source_image.close()
 
-    # Combined views over the pages actually rendered.
+    # Combined views include placeholders for failed pages, with page numbers,
+    # so a missing page cannot silently disappear from a long document.
     combined_md_path = None
     combined_json_path = None
-    if rendered:
+    if page_items:
         combined_md = []
-        for item in rendered:
+        combined_json = []
+        for item in sorted(page_items, key=lambda x: x["page_no"]):
+            page_no = item["page_no"]
+            if item.get("content") is None:
+                combined_md.append(
+                    f"<!-- page {page_no} -->\n\n{item['placeholder']}"
+                )
+                combined_json.append({
+                    "page_no": page_no,
+                    "status": item["status"],
+                    "error": item.get("error"),
+                })
+                continue
             md_path = item.get("md_cleaned") or item.get("md")
             content = _read_text(md_path).strip()
             if content:
-                combined_md.append(content)
+                combined_md.append(f"<!-- page {page_no} -->\n\n{content}")
+            combined_json.append({
+                "page_no": page_no,
+                "status": item.get("status", "ok"),
+                **item["content"],
+            })
         combined_md_path = os.path.join(output_dir, f"{stem}_combined.md")
         combined_text = "\n\n---\n\n".join(combined_md)
         if combined_text:
             combined_text += "\n"
         _write_text(combined_md_path, combined_text)
-
-        combined_json = []
-        for item in rendered:
-            combined_json.append({"page_no": item["page_no"], **item["content"]})
         combined_json_path = os.path.join(output_dir, f"{stem}_combined.json")
         _write_json(combined_json_path, combined_json)
 
@@ -336,6 +379,7 @@ def render_document(
         "output_dir": output_dir,
         "picture_images": picture_images,
         "rendered": rendered,
+        "failed": failed,
         "skipped": skipped,
         "combined_md": combined_md_path,
         "combined_json": combined_json_path,
@@ -366,7 +410,10 @@ def main(argv=None) -> int:
         print("warning: latest run has no run_end; rendering the recorded pages",
               file=sys.stderr)
     print(f"run {summary['run_id']} ({summary['prompt_mode']}): "
-          f"rendered {len(summary['rendered'])}, skipped {len(summary['skipped'])}")
+          f"rendered {len(summary['rendered'])}, failed {len(summary['failed'])}, "
+          f"skipped {len(summary['skipped'])}")
+    for page_no, status, message in summary["failed"]:
+        print(f"  failed page {page_no}: {status}" + (f" ({message})" if message else ""))
     for page_no, reason in summary["skipped"]:
         print(f"  skipped page {page_no}: {reason}")
     if summary["combined_md"]:

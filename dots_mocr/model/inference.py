@@ -15,6 +15,7 @@ def inference_with_vllm(
         max_completion_tokens=32768,
         model_name='rednote-hilab/dots.mocr',
         system_prompt=None,
+        seed=None,
         ):
     
     addr = f"{protocol}://{ip}:{port}/v1"
@@ -35,12 +36,16 @@ def inference_with_vllm(
         }
     )
     try:
-        response = client.chat.completions.create(
-            messages=messages, 
-            model=model_name, 
+        request = dict(
+            messages=messages,
+            model=model_name,
             max_completion_tokens=max_completion_tokens,
             temperature=temperature,
-            top_p=top_p)
+            top_p=top_p,
+        )
+        if seed is not None:
+            request["seed"] = seed
+        response = client.chat.completions.create(**request)
         response = response.choices[0].message.content
         return response
     except requests.exceptions.RequestException as e:

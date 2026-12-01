@@ -92,3 +92,37 @@ class ManifestWriter:
                 rec["error"] = error
             self._write(rec)
             self._fh.close()
+
+def load_latest_run(doc_dir: str):
+    """Return (run, pages, complete, manifest_path) for the last run in doc_dir."""
+    manifest_path = os.path.join(doc_dir, "manifest.jsonl")
+    if not os.path.isfile(manifest_path):
+        raise SystemExit(f"{manifest_path}: not found")
+
+    records = []
+    with open(manifest_path, "r", encoding="utf-8") as fh:
+        for line_no, line in enumerate(fh, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                raise SystemExit(f"{manifest_path}:{line_no}: malformed record: {exc}")
+
+    run_positions = [i for i, rec in enumerate(records) if rec.get("type") == "run"]
+    if not run_positions:
+        raise SystemExit(f"{manifest_path}: no run header found")
+
+    run = records[run_positions[-1]]
+    pages = {}
+    complete = False
+    for rec in records[run_positions[-1] + 1:]:
+        if rec.get("type") == "run":
+            break
+        if rec.get("type") == "page" and "page_no" in rec:
+            pages[rec["page_no"]] = rec
+        elif rec.get("type") == "run_end" and rec.get("run_id") == run.get("run_id"):
+            complete = True
+
+    return run, [pages[k] for k in sorted(pages)], complete, manifest_path

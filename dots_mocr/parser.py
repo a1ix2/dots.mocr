@@ -3,6 +3,8 @@
 import os
 import json
 import hashlib
+import secrets
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
@@ -10,8 +12,9 @@ from tqdm import tqdm
 from multiprocessing.pool import ThreadPool, Pool
 import argparse
 from PIL import Image
+import pymupdf
 
-from dots_mocr.manifest import ManifestWriter
+from dots_mocr.manifest import ManifestWriter, load_latest_run
 from dots_mocr.model.inference import inference_with_vllm, inference_text_with_vllm
 from dots_mocr.watermarks import mark_watermarks, cleaned_cells, count_watermarks
 from dots_mocr.watermark_llm import (
@@ -22,7 +25,7 @@ from dots_mocr.watermark_llm import (
 )
 from dots_mocr.utils.consts import image_extensions, MIN_PIXELS, MAX_PIXELS
 from dots_mocr.utils.image_utils import get_image_by_fitz_doc, fetch_image, smart_resize
-from dots_mocr.utils.doc_utils import iter_pdf_pages, pdf_page_count
+from dots_mocr.utils.doc_utils import iter_pdf_pages, pdf_page_count, fitz_doc_to_image
 from dots_mocr.utils.prompts import dict_promptmode_to_prompt
 from dots_mocr.utils.layout_utils import post_process_output, draw_layout_on_image, pre_process_bboxes, parse_scene_text_output, post_process_scene_text, draw_scene_text_on_image
 from dots_mocr.utils.svg_utils import extract_svg_from_response, svg_to_png, create_comparison_image
@@ -65,6 +68,8 @@ class DotsMOCRParser:
             watermark_model_name=None,
             watermark_max_tokens=512,
             watermark_batch_size=8,
+            attempts=2,
+            seed=None,
         ):
         self.dpi = dpi
 
@@ -102,6 +107,8 @@ class DotsMOCRParser:
         # description model by default, which matches the shipped router preset
         # (desc-1/desc-2 at parallel=1).  Override with --describe-num-threads.
         self.describe_num_thread = max(1, describe_num_thread or len(self.describe_model_names))
+        self.attempts = max(1, int(attempts))
+        self.seed = seed if seed is not None else secrets.randbits(31)
 
         self.use_hf = use_hf
         if self.use_hf:
@@ -197,7 +204,7 @@ class DotsMOCRParser:
         )[0]
         return response
 
-    def _inference_with_vllm(self, image, prompt, prompt_mode, model_name=None, max_completion_tokens=None):
+    def _inference_with_vllm(self, image, prompt, prompt_mode, model_name=None, max_completion_tokens=None, seed=None):
         system_prompt = "You are a helpful assistant."
         if prompt_mode != "prompt_general":
             system_prompt = None
@@ -213,6 +220,7 @@ class DotsMOCRParser:
             top_p=self.top_p,
             max_completion_tokens=max_completion_tokens or self.max_completion_tokens,
             system_prompt=system_prompt,
+            seed=seed,
         )
         return response
 
@@ -293,6 +301,7 @@ class DotsMOCRParser:
         custom_prompt=None,
         temperature=None,
         model_name=None,
+        seed=None,
         ):
         min_pixels, max_pixels = self.min_pixels, self.max_pixels
         if prompt_mode == "prompt_grounding_ocr":
@@ -314,7 +323,9 @@ class DotsMOCRParser:
         if self.use_hf:
             response = self._inference_with_hf(image, prompt)
         else:
-            response = self._inference_with_vllm(image, prompt, prompt_mode, model_name=model_name)
+            response = self._inference_with_vllm(
+                image, prompt, prompt_mode, model_name=model_name, seed=seed,
+            )
         result = {'page_no': page_idx,
             "input_height": input_height,
             "input_width": input_width
@@ -475,6 +486,75 @@ class DotsMOCRParser:
 
         return result
     
+    def _artifact_name(self, filename, page_idx, source):
+        if source == "pdf":
+            return f"{filename}_page_{page_idx}"
+        return filename
+
+    def _archive_page_artifacts(self, save_dir, artifact_name, attempt):
+        """Copy one failed attempt aside before the next one overwrites it."""
+        source_dir = save_dir
+        dest_dir = os.path.join(
+            save_dir, "retries", artifact_name, f"attempt_{attempt}",
+        )
+        suffixes = (".raw.txt", ".json", "_cleaned.json", ".jpg")
+        copied = False
+        for suffix in suffixes:
+            src = os.path.join(source_dir, f"{artifact_name}{suffix}")
+            if not os.path.exists(src):
+                continue
+            os.makedirs(dest_dir, exist_ok=True)
+            shutil.copy2(src, os.path.join(dest_dir, f"attempt_{attempt}{suffix}"))
+            copied = True
+        return dest_dir if copied else None
+
+    def _parse_single_image_with_retries(
+        self,
+        origin_image,
+        prompt_mode,
+        save_dir,
+        save_name,
+        source="image",
+        page_idx=0,
+        bbox=None,
+        fitz_preprocess=False,
+        custom_prompt=None,
+        temperature=None,
+        model_name=None,
+        seed=None,
+    ):
+        """Run one page, retrying a filtered/degenerated result with a new seed."""
+        artifact_name = self._artifact_name(save_name, page_idx, source)
+        base_seed = seed if seed is not None else self.seed
+        last = None
+        for attempt in range(1, self.attempts + 1):
+            attempt_seed = base_seed + attempt - 1
+            last = self._parse_single_image(
+                origin_image=origin_image,
+                prompt_mode=prompt_mode,
+                save_dir=save_dir,
+                save_name=save_name,
+                source=source,
+                page_idx=page_idx,
+                bbox=bbox,
+                fitz_preprocess=fitz_preprocess,
+                custom_prompt=custom_prompt,
+                temperature=temperature,
+                model_name=model_name,
+                seed=attempt_seed,
+            )
+            last["attempts"] = attempt
+            if not last.get("filtered"):
+                return last
+            self._archive_page_artifacts(save_dir, artifact_name, attempt)
+            if attempt < self.attempts:
+                print(
+                    f"Page {page_idx}: filtered result, retrying "
+                    f"({attempt + 1}/{self.attempts}, seed {attempt_seed + 1})",
+                    flush=True,
+                )
+        return last
+
     def _run_meta(self, input_path, page_count, prompt_mode):
         input_path = os.path.abspath(input_path)
         ext = os.path.splitext(input_path)[1].lower()
@@ -489,6 +569,8 @@ class DotsMOCRParser:
             "model_names": list(self.model_names),
             "describe_images": bool(self.describe_images),
             "describe_model_names": list(self.describe_model_names) if self.describe_images else [],
+            "describe_max_tokens": self.describe_max_tokens,
+            "describe_num_thread": self.describe_num_thread,
             "max_completion_tokens": self.max_completion_tokens,
             "temperature": self.temperature,
             "top_p": self.top_p,
@@ -498,7 +580,12 @@ class DotsMOCRParser:
             "watermark_prompt_version": (
                 WATERMARK_PROMPT_VERSION if self.watermark_llm else None
             ),
+            "watermark_max_tokens": self.watermark_max_tokens if self.watermark_llm else None,
             "watermark_batch_size": self.watermark_batch_size if self.watermark_llm else None,
+            "attempts": self.attempts,
+            "seed": self.seed,
+            "min_pixels": self.min_pixels,
+            "max_pixels": self.max_pixels,
         }
 
     def parse_image(self, input_path, filename, prompt_mode, save_dir, bbox=None, fitz_preprocess=False, custom_prompt=None, temperature=None):
@@ -511,7 +598,7 @@ class DotsMOCRParser:
         started = time.perf_counter()
         try:
             origin_image = fetch_image(input_path)
-            result = self._parse_single_image(
+            result = self._parse_single_image_with_retries(
                 origin_image, prompt_mode, save_dir, filename, source="image",
                 bbox=bbox, fitz_preprocess=fitz_preprocess,
                 custom_prompt=custom_prompt, temperature=temperature,
@@ -526,6 +613,7 @@ class DotsMOCRParser:
                 "input_width": result.get("input_width"),
                 "input_height": result.get("input_height"),
                 "filtered": bool(result.get("filtered")),
+                "attempts": result.get("attempts"),
                 "artifacts": {
                     "json": result.get("layout_info_path"),
                     "cleaned_json": result.get("cleaned_info_path"),
@@ -551,6 +639,194 @@ class DotsMOCRParser:
             )
             raise
 
+    def _process_page(self, page_idx, image, render_error, prompt_mode, save_dir, filename, source="pdf"):
+        started = time.perf_counter()
+        model_name = self.model_names[page_idx % len(self.model_names)]
+        if render_error is not None:
+            return {
+                "page_no": page_idx,
+                "status": "error",
+                "model": model_name,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                "error": {"type": "PageRenderError", "message": str(render_error)[:2000]},
+            }
+        try:
+            result = self._parse_single_image_with_retries(
+                origin_image=image,
+                prompt_mode=prompt_mode,
+                save_dir=save_dir,
+                save_name=filename,
+                source=source,
+                page_idx=page_idx,
+                model_name=model_name,
+            )
+            status = "degraded" if result.get("filtered") else "ok"
+            return {
+                "page_no": page_idx,
+                "status": status,
+                "model": model_name,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                "input_width": result.get("input_width"),
+                "input_height": result.get("input_height"),
+                "filtered": bool(result.get("filtered")),
+                "attempts": result.get("attempts"),
+                "artifacts": {
+                    "json": result.get("layout_info_path"),
+                    "cleaned_json": result.get("cleaned_info_path"),
+                    "raw": result.get("raw_output_path"),
+                    "jpg": result.get("layout_image_path"),
+                },
+                "watermark_stats": result.get("watermark_stats"),
+                "watermark_llm": result.get("watermark_llm"),
+                "result": result,
+            }
+        except Exception as e:
+            raw_path = os.path.join(
+                save_dir,
+                f"{self._artifact_name(filename, page_idx, source)}.raw.txt",
+            )
+            return {
+                "page_no": page_idx,
+                "status": "error",
+                "model": model_name,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                "artifacts": {"raw": raw_path if os.path.exists(raw_path) else None},
+                "error": {"type": type(e).__name__, "message": str(e)[:2000]},
+            }
+
+    def retry_pages(self, doc_dir, pages, input_path=None, prompt_mode=None):
+        """Re-run selected pages and append a complete new run revision.
+
+        The new run copies the untouched page records forward and replaces only
+        the selected pages, so the renderer's "latest run is complete" invariant
+        still holds.
+        """
+        run, page_records, _, manifest_path = load_latest_run(doc_dir)
+        pages = sorted(set(int(page) for page in pages))
+        if not pages:
+            return {"retry_run": None, "selected": [], "records": {}, "ok": [], "degraded": [], "error": []}
+
+        old_page_numbers = {rec["page_no"] for rec in page_records}
+        missing = [page for page in pages if page not in old_page_numbers]
+        if missing:
+            raise ValueError(f"pages not present in the latest run: {missing}")
+
+        input_path = os.path.abspath(input_path or run.get("input") or "")
+        if not os.path.isfile(input_path):
+            raise FileNotFoundError(f"source document not found: {input_path!r}")
+        prompt_mode = prompt_mode or run.get("prompt_mode")
+        ext = os.path.splitext(input_path)[1].lower()
+        is_image = ext != ".pdf"
+        if is_image and pages != [0]:
+            raise ValueError("single-image runs only have page 0")
+        filename = os.path.splitext(os.path.basename(input_path))[0]
+        old_filename = os.path.splitext(os.path.basename(run.get("input") or ""))[0]
+        save_dir = doc_dir
+
+        # Keep the previous failed artifacts for audit before the retry
+        # overwrites the canonical page files.
+        for page_no in pages:
+            self._archive_page_artifacts(
+                save_dir,
+                self._artifact_name(old_filename, page_no, "image" if is_image else "pdf"),
+                0,
+            )
+
+        run_meta = {
+            k: v for k, v in run.items()
+            if k not in {
+                "type", "v", "run_id", "started_at", "finished_at",
+                "retry_of", "retry_attempt", "retried_pages",
+            }
+        }
+        run_meta.update({
+            "input": input_path,
+            "input_type": "image" if is_image else "pdf",
+            "input_size": os.path.getsize(input_path),
+            "input_sha256": _sha256_file(input_path),
+            "prompt_mode": prompt_mode,
+            "dpi": self.dpi,
+            "model_names": list(self.model_names),
+            "describe_images": bool(self.describe_images),
+            "describe_model_names": list(self.describe_model_names) if self.describe_images else [],
+            "describe_max_tokens": self.describe_max_tokens,
+            "describe_num_thread": self.describe_num_thread,
+            "max_completion_tokens": self.max_completion_tokens,
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+            "raw_output": bool(self.keep_raw_output),
+            "watermark_llm": bool(self.watermark_llm),
+            "watermark_model": self.watermark_model_name if self.watermark_llm else None,
+            "watermark_prompt_version": (
+                WATERMARK_PROMPT_VERSION if self.watermark_llm else None
+            ),
+            "watermark_max_tokens": self.watermark_max_tokens if self.watermark_llm else None,
+            "watermark_batch_size": self.watermark_batch_size if self.watermark_llm else None,
+            "attempts": self.attempts,
+            "seed": self.seed,
+            "min_pixels": self.min_pixels,
+            "max_pixels": self.max_pixels,
+            "retry_of": run.get("run_id"),
+            "retry_attempt": int(run.get("retry_attempt", 0)) + 1,
+            "retried_pages": pages,
+        })
+        manifest = ManifestWriter(manifest_path, run_meta)
+
+        if is_image:
+            image = fetch_image(input_path)
+            records = {0: self._process_page(0, image, None, prompt_mode, save_dir, filename, "image")}
+        else:
+            def _process_one(page_no):
+                try:
+                    with pymupdf.open(input_path) as doc:
+                        image = fitz_doc_to_image(doc[page_no], target_dpi=self.dpi)
+                    if image is None:
+                        return self._process_page(
+                            page_no, None, "source page could not be rendered",
+                            prompt_mode, save_dir, filename, "pdf",
+                        )
+                    return self._process_page(
+                        page_no, image, None, prompt_mode, save_dir, filename, "pdf",
+                    )
+                except Exception as exc:
+                    return self._process_page(
+                        page_no, None, exc, prompt_mode, save_dir, filename, "pdf",
+                    )
+
+            workers = 1 if self.use_hf else min(self.num_thread, len(pages))
+            with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
+                records = dict(zip(pages, executor.map(_process_one, pages)))
+
+        for rec in page_records:
+            page_no = rec["page_no"]
+            if page_no in records:
+                record = {k: v for k, v in records[page_no].items() if k != "result"}
+            else:
+                record = {
+                    k: v for k, v in rec.items()
+                    if k not in {"type", "v", "run_id"}
+                }
+            manifest.page(record)
+
+        any_error = any(
+            (records.get(rec["page_no"]) or rec).get("status") == "error"
+            for rec in page_records
+        )
+        manifest.close(status="complete_with_errors" if any_error else "complete")
+
+        selected_records = {}
+        for page_no in pages:
+            record = {k: v for k, v in records[page_no].items() if k != "result"}
+            selected_records[page_no] = record
+        return {
+            "retry_run": manifest.run_id,
+            "selected": pages,
+            "records": selected_records,
+            "ok": [n for n, rec in selected_records.items() if rec.get("status") == "ok"],
+            "degraded": [n for n, rec in selected_records.items() if rec.get("status") == "degraded"],
+            "error": [n for n, rec in selected_records.items() if rec.get("status") == "error"],
+        }
+
     def parse_pdf(self, input_path, filename, prompt_mode, save_dir):
         print(f"loading pdf: {input_path}")
         total_pages = pdf_page_count(input_path)
@@ -565,57 +841,6 @@ class DotsMOCRParser:
         results = []
         counts = {"ok": 0, "degraded": 0, "error": 0}
         failed_pages = []
-
-        def _process_page(page_idx, image, render_error):
-            started = time.perf_counter()
-            model_name = self.model_names[page_idx % len(self.model_names)]
-            if render_error is not None:
-                return {
-                    "page_no": page_idx,
-                    "status": "error",
-                    "model": model_name,
-                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
-                    "error": {"type": "PageRenderError", "message": str(render_error)[:2000]},
-                }
-            try:
-                result = self._parse_single_image(
-                    origin_image=image,
-                    prompt_mode=prompt_mode,
-                    save_dir=save_dir,
-                    save_name=filename,
-                    source="pdf",
-                    page_idx=page_idx,
-                    model_name=model_name,
-                )
-                status = "degraded" if result.get("filtered") else "ok"
-                return {
-                    "page_no": page_idx,
-                    "status": status,
-                    "model": model_name,
-                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
-                    "input_width": result.get("input_width"),
-                    "input_height": result.get("input_height"),
-                    "filtered": bool(result.get("filtered")),
-                    "artifacts": {
-                        "json": result.get("layout_info_path"),
-                        "cleaned_json": result.get("cleaned_info_path"),
-                        "raw": result.get("raw_output_path"),
-                        "jpg": result.get("layout_image_path"),
-                    },
-                    "watermark_stats": result.get("watermark_stats"),
-                    "watermark_llm": result.get("watermark_llm"),
-                    "result": result,
-                }
-            except Exception as e:
-                raw_path = os.path.join(save_dir, f"{filename}_page_{page_idx}.raw.txt")
-                return {
-                    "page_no": page_idx,
-                    "status": "error",
-                    "model": model_name,
-                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
-                    "artifacts": {"raw": raw_path if os.path.exists(raw_path) else None},
-                    "error": {"type": type(e).__name__, "message": str(e)[:2000]},
-                }
 
         # Keep only a small window of rendered pages alive.  Rendering happens
         # in the main thread as the window is refilled; workers own the images
@@ -632,7 +857,7 @@ class DotsMOCRParser:
                         page_idx, image, render_error = next(pages)
                     except StopIteration:
                         return
-                    future = executor.submit(_process_page, page_idx, image, render_error)
+                    future = executor.submit(self._process_page, page_idx, image, render_error, prompt_mode, save_dir, filename, "pdf")
                     pending[future] = page_idx
 
             _fill_window()
@@ -784,6 +1009,15 @@ def main():
              "--describe-model-names entry (2 for desc-1,desc-2 at np=1)."
     )
     parser.add_argument(
+        "--attempts", type=int, default=2,
+        help="Attempts per page before marking it degraded (default: 2). "
+             "Each retry uses the next seed."
+    )
+    parser.add_argument(
+        "--seed", type=int, default=None,
+        help="Base sampling seed. Default: a random seed recorded in the manifest."
+    )
+    parser.add_argument(
         "--no-raw-output", dest="keep_raw_output", action="store_false",
         default=True,
         help="Do not save the raw model response for each page (default: save it)."
@@ -861,6 +1095,8 @@ def main():
         describe_model_names=args.describe_model_names,
         describe_max_tokens=args.describe_max_tokens,
         describe_num_thread=args.describe_num_threads,
+        attempts=args.attempts,
+        seed=args.seed,
         keep_raw_output=args.keep_raw_output,
         watermark_llm=args.watermark_llm,
         watermark_model_name=args.watermark_model_name,
